@@ -18,9 +18,7 @@ from flask_login import current_user
 
 from .config import UserDataEvent, UserDataStatus
 from .types.profiles_api import APIResponse, LogoutRequest, Profile
-from .utils.helpers import BrokerHelpers
 from .utils.log_redact import safe_body_snippet
-from .views import sso_broker_login
 
 
 def sso_silent_login_check(app: Flask) -> Response | None:
@@ -40,6 +38,11 @@ def sso_silent_login_check(app: Flask) -> Response | None:
           response to send the user to the silent Profiles login check.
           Otherwise, returns None.
     """
+    # Lazy imports: utils.broker and views both import from this module, so
+    # top-level imports here would create a circular import at package load.
+    from .utils.broker import BrokerHelpers
+    from .views import sso_broker_login
+
     # Silent SSO targets the UI app: skip REST API, static assets, broker
     # callback, and IDMS webhook receivers. On `create_api` apps, webhook
     # routes live at `/webhooks/...` (no `/api` prefix on `request.path`);
@@ -75,7 +78,7 @@ def sso_silent_login_check(app: Flask) -> Response | None:
             return sso_broker_login(next=request.url, silent=True)
 
         except Exception:
-            current_app.logger.exception("Silent SSO login check failed unexpectedly")
+            app.logger.exception("Silent SSO login check failed unexpectedly")
 
 
 class SessionBrokerAPIClient:

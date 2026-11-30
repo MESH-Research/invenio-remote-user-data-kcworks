@@ -10,8 +10,8 @@
 import os
 import re
 
-from flask import Response, current_app, request
-from flask_login import current_user, user_logged_in, user_logged_out
+from flask import current_app
+from flask_login import user_logged_in, user_logged_out
 from invenio_accounts.models import User
 from invenio_db import db
 from kcworks.services.networks.resolver_service import (
@@ -19,6 +19,7 @@ from kcworks.services.networks.resolver_service import (
 )
 
 from . import config
+from .client import sso_silent_login_check
 from .filters.user_profile_dict import user_profile_dict
 from .proxies import current_remote_user_data_service
 from .roles import ensure_service_capabilities
@@ -27,9 +28,7 @@ from .services.names_sync import NamesSyncService
 from .services.record_creatibutor_sync import RecordCreatibutorSyncService
 from .services.service import RemoteGroupDataService, RemoteUserDataService
 from .tasks import do_user_data_update
-from .utils.broker import BrokerHelpers
 from .utils.login_sync import login_sync_is_due, record_login_sync_timestamp
-from .views import sso_broker_login
 
 
 def on_user_logged_out(_, user: User) -> None:

@@ -86,6 +86,7 @@ def _subs_url(base_api_url: str, remote_id: str) -> str:
                     "full_name": "My User",
                     "name_parts": '{"first": "My", "last": "User"}',
                     "affiliations": "Michigan State University",
+                    "display_name": "User, My",
                     "identifier_orcid": "0000-0002-1825-0097",
                     "identifier_kc_username": "myuser",
                 },
@@ -100,6 +101,7 @@ def _subs_url(base_api_url: str, remote_id: str) -> str:
                 "user_profile": {
                     "full_name": "My User",
                     "name_parts": '{"first": "My", "last": "User"}',
+                    "display_name": "User, My",
                     "identifier_orcid": "0000-0002-1825-0097",
                     "affiliations": "Michigan State University",
                 },

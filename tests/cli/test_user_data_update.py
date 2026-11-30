@@ -16,6 +16,7 @@ from invenio_accounts.proxies import current_accounts
 from invenio_users_resources.proxies import current_users_service
 
 from invenio_remote_user_data_kcworks.proxies import current_remote_user_data_service
+from invenio_remote_user_data_kcworks.services.user_profile import UserProfileService
 from invenio_remote_user_data_kcworks.types.profiles_api import APIResponse
 from invenio_remote_user_data_kcworks.utils.auth import CILogonHelpers
 
@@ -50,6 +51,11 @@ def _expected_calculated_user_data(api: APIResponse, user):
             "last": profile.last_name,
         }),
     })
+    inverted = UserProfileService.compute_display_name_from_profile(
+        new_data["user_profile"]
+    )
+    if inverted:
+        new_data["user_profile"]["display_name"] = inverted
     if profile.institutional_affiliation:
         new_data["user_profile"]["affiliations"] = profile.institutional_affiliation
     if profile.orcid and profile.orcid != "":

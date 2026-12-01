@@ -10,12 +10,13 @@
 import os
 import re
 
-from flask import Response, current_app, request
-from flask_login import current_user, user_logged_in, user_logged_out
+from flask import current_app
+from flask_login import user_logged_in, user_logged_out
 from invenio_accounts.models import User
 from invenio_db import db
 
 from . import config
+from .client import sso_silent_login_check
 from .filters.user_profile_dict import user_profile_dict
 from .proxies import current_remote_user_data_service
 from .roles import ensure_service_capabilities
@@ -24,9 +25,7 @@ from .services.names_sync import NamesSyncService
 from .services.record_creatibutor_sync import RecordCreatibutorSyncService
 from .services.service import RemoteGroupDataService, RemoteUserDataService
 from .tasks import do_user_data_update
-from .utils.broker import BrokerHelpers
 from .utils.login_sync import login_sync_is_due, record_login_sync_timestamp
-from .views import sso_broker_login
 
 
 def on_user_logged_out(_, user: User) -> None:
@@ -74,6 +73,7 @@ class InvenioRemoteUserData:
         self.init_config(app)
         self.init_services(app)
         self.init_listeners(app)
+        self.init_middleware(app)
         self.init_template_filters(app)
         app.extensions["invenio-remote-user-data-kcworks"] = self
 
@@ -88,7 +88,12 @@ class InvenioRemoteUserData:
             app (_type_): _description_
         """
         for k in dir(config):
-            if k.startswith(("REMOTE_USER_DATA_", "COMMUNITIES_", "SSO_BROKER_")):
+            if k.startswith((
+                "REMOTE_USER_DATA_",
+                "COMMUNITIES_",
+                "SSO_BROKER_",
+                "SSO_SILENT_",
+            )):
                 app.config.setdefault(k, getattr(config, k))
 
     def init_services(self, app):
@@ -117,62 +122,16 @@ class InvenioRemoteUserData:
         user_logged_in.connect(on_user_logged_in, app)
         user_logged_out.connect(on_user_logged_out, app)
 
-        @app.before_request
-        def _sso_silent_login_check() -> Response | None:
-            """Attempt transparent SSO login for anonymous users.
+    def init_middleware(self, app):
+        """Initialize before_request handlers on the Flask app.
 
-            If the user is anonymous and the TTL cookie has expired (or is
-            absent), make a server-side request to the Profiles broker's
-            silent-login endpoint. If an active session is found, decrypt
-            the broker token, validate the nonce, and log the user in.
-
-            Network errors or broker downtime are caught so they never
-            block the original request.
-
-            Returns:
-                Response | None: If the user is anonymous and hasn't recently
-                  checked for a Profiles login, returns a Flask redirect
-                  response to send the user to the silent Profiles login check.
-                  Otherwise, returns None.
-            """
-            # Silent SSO targets the UI app: skip REST API, static assets, broker
-            # callback, and IDMS webhook receivers. On `create_api` apps, webhook
-            # routes live at `/webhooks/...` (no `/api` prefix on `request.path`);
-            # skipping them avoids `url_for(...broker_callback)` when the SSO
-            # blueprint is not registered on the API app.
-            # Bare `/api` (no trailing slash) and `SCRIPT_NAME=/api` mounts are
-            # handled separately so we do not match e.g. `/apiculture`.
-            path = request.path or "/"
-            script = (request.script_root or "").rstrip("/")
-            if (
-                path.startswith((
-                    "/api/",
-                    "/static/",
-                    "/sso/broker-callback/",
-                    "/webhooks/",
-                ))
-                or path.rstrip("/") == "/api"
-                or script == "/api"
-                or path.rstrip("/").endswith("/sso/broker-callback")
-            ):
-                return
-
-            app.logger.debug("CHECKING FOR SSO LOGIN")
-            cu = current_user._get_current_object()
-            if not getattr(cu, "is_anonymous", False):
-                return
-
-            if BrokerHelpers.ready_for_login_broker_check():
-                try:
-                    # NOTE: This must return the redirect response to the browser.
-                    # If we don't return it, the redirect is constructed but never sent
-                    # to the browser, so the broker callback won't be hit.
-                    return sso_broker_login(next=request.url, silent=True)
-
-                except Exception:
-                    current_app.logger.exception(
-                        "Silent SSO login check failed unexpectedly"
-                    )
+        Prepends `sso_silent_login_check` so it runs early. Domain-switching
+        adds `ensure_sso_before_network_resolver(app)` here for ordering
+        relative to network hostname resolution; that call is omitted until
+        that parent module exists on this line of work.
+        """
+        funcs = app.before_request_funcs.get(None, [])
+        app.before_request_funcs[None] = [sso_silent_login_check, *funcs]
 
 
 def _register_kcworks_names_schema_override(app) -> None:

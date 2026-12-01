@@ -136,3 +136,127 @@ def test_sso_check_pass_api(base_app_with_templates, client):
     assert not response.headers.get("Location")
     assert response.request.url == target_endpoint
     assert not client.get_cookie(base_app.config["SSO_BROKER_RETRY_COOKIE_NAME"])
+
+
+def test_sso_skipped_for_configured_paths(base_app_with_templates, client):
+    """Configured skip paths bypass silent SSO for any User-Agent.
+
+    Exercises `sso_silent_login_check` via real requests. Covers the
+    crawler/infrastructure prefixes in `SSO_SILENT_LOGIN_SKIP_PATHS` plus
+    API/static paths already in that list.
+    """
+    skip_paths = (
+        "/sitemap.xml",
+        "/sitemap_0.xml",
+        "/help/search",
+        "/robots.txt",
+        "/oai2d",
+        "/api/records",
+        "/static/anything.css",
+    )
+    for path in skip_paths:
+        response = client.get(
+            path,
+            headers={"Cookie": "", "User-Agent": "Mozilla/5.0"},
+        )
+        location = response.headers.get("Location") or ""
+        assert "silent-login" not in location, path
+
+
+def test_sso_still_runs_for_browser_on_records(base_app, client):
+    """Anonymous browser UA on /records/ still triggers silent SSO."""
+    sso_check_url = base_app.config.get("SSO_BROKER_SILENT_LOGIN_URL")
+    response = client.get(
+        "/records/does-not-need-to-exist",
+        headers={
+            "Cookie": "",
+            "User-Agent": "Mozilla/5.0 (Macintosh) Chrome/120.0.0.0",
+        },
+    )
+    assert response.status_code == 302
+    assert response.headers["Location"].startswith(sso_check_url)
+
+
+def test_sso_still_runs_when_user_agent_missing(base_app, client):
+    """Missing User-Agent on /records/ does not skip silent SSO."""
+    sso_check_url = base_app.config.get("SSO_BROKER_SILENT_LOGIN_URL")
+    response = client.get(
+        "/records/does-not-need-to-exist",
+        headers={"Cookie": ""},
+    )
+    assert response.status_code == 302
+    assert response.headers["Location"].startswith(sso_check_url)
+
+
+def test_sso_skipped_for_googlebot_on_records(base_app, client):
+    """Configured Googlebot UA skips silent SSO on /records/."""
+    response = client.get(
+        "/records/does-not-need-to-exist",
+        headers={
+            "Cookie": "",
+            "User-Agent": (
+                "Mozilla/5.0 (compatible; Googlebot/2.1; "
+                "+http://www.google.com/bot.html)"
+            ),
+        },
+    )
+    location = response.headers.get("Location") or ""
+    assert "silent-login" not in location
+
+
+def test_sso_skipped_for_googlebot_ia_on_records(base_app, client):
+    """Configured Googlebot-IA UA skips silent SSO on /records/."""
+    response = client.get(
+        "/records/does-not-need-to-exist",
+        headers={"Cookie": "", "User-Agent": "Googlebot-IA/2.1"},
+    )
+    location = response.headers.get("Location") or ""
+    assert "silent-login" not in location
+
+
+def test_sso_skipped_for_googlebot_ia_case_insensitive(base_app, client):
+    """UA allowlist matching is case-insensitive."""
+    response = client.get(
+        "/records/does-not-need-to-exist",
+        headers={"Cookie": "", "User-Agent": "googlebot-ia/2.1"},
+    )
+    location = response.headers.get("Location") or ""
+    assert "silent-login" not in location
+
+
+def test_sso_custom_allowlist_only_matches_configured_ua(
+    base_app, client, monkeypatch
+):
+    """Only UAs in SSO_SILENT_LOGIN_SKIP_USER_AGENTS skip silent SSO."""
+    monkeypatch.setitem(
+        base_app.config,
+        "SSO_SILENT_LOGIN_SKIP_USER_AGENTS",
+        ("TestScholarBot",),
+    )
+    sso_check_url = base_app.config.get("SSO_BROKER_SILENT_LOGIN_URL")
+
+    google = client.get(
+        "/records/x",
+        headers={"Cookie": "", "User-Agent": "Googlebot/2.1"},
+    )
+    assert google.status_code == 302
+    assert google.headers["Location"].startswith(sso_check_url)
+
+    custom = client.get(
+        "/records/x",
+        headers={"Cookie": "", "User-Agent": "TestScholarBot/1.0"},
+    )
+    location = custom.headers.get("Location") or ""
+    assert "silent-login" not in location
+
+
+def test_sso_empty_allowlist_never_skips_by_ua(base_app, client, monkeypatch):
+    """Empty allowlist disables UA-based silent SSO skips on /records/."""
+    monkeypatch.setitem(base_app.config, "SSO_SILENT_LOGIN_SKIP_USER_AGENTS", ())
+    sso_check_url = base_app.config.get("SSO_BROKER_SILENT_LOGIN_URL")
+    response = client.get(
+        "/records/x",
+        headers={"Cookie": "", "User-Agent": "Googlebot/2.1"},
+    )
+    assert response.status_code == 302
+    assert response.headers["Location"].startswith(sso_check_url)

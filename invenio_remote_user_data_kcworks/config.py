@@ -201,6 +201,25 @@ SSO_BROKER_RETRY_COOKIE_NAME = "_sso_checked"
 SSO_BROKER_COOKIE_TTL = 300  # 5 minutes in seconds
 SSO_BROKER_SILENT_LOGIN_TIMEOUT = 3
 
+# Path prefixes that skip silent SSO for every client (startswith match).
+# Bare `/api` and SCRIPT_NAME=/api are handled in code (avoid matching
+# `/apiculture`). Override in site config if needed.
+SSO_SILENT_LOGIN_SKIP_PATHS = (
+    "/api/",
+    "/static/",
+    "/sso/broker-callback/",
+    "/webhooks/",
+    "/sitemap",
+    "/help/",
+    "/robots.txt",
+    "/oai2d",
+)
+
+# Substrings matched (case-insensitive) against User-Agent on `/records/` so
+# Google/Scholar crawlers skip silent SSO. Override in site config if needed.
+SSO_SILENT_LOGIN_SKIP_USER_AGENTS = ("Googlebot", "Googlebot-IA")
+
+
 REMOTE_USER_DATA_ERROR_MESSAGE_LOGIN_FAILURE = (
     "<p>Sorry, we "
     "couldn't log you into KCWorks.</p>"

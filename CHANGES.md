@@ -1,5 +1,11 @@
 # Changes
 
+## 1.2.0 (2026-12-01)
+
+- **Google crawler support**: Exempt google scholar-related crawler bots and
+  routes (like sitemap and robots.txt) from silent SSO redirects so that
+  legitimate harvesting from Google Scholar isn't blocked or confused.
+
 ## 1.1.0 (2026-11-27)
 
 - **Name handling upgrade**: Extensive changes to harmonize name handling across

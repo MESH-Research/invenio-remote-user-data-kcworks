@@ -12,12 +12,88 @@ import time
 from typing import Literal, overload
 
 import requests
+from flask import Flask, Response, current_app, request
 from flask import current_app as app
-from flask import request
+from flask_login import current_user
 
 from .config import UserDataEvent, UserDataStatus
 from .types.profiles_api import APIResponse, LogoutRequest, Profile
 from .utils.log_redact import safe_body_snippet
+
+
+def sso_silent_login_check(app: Flask | None = None) -> Response | None:
+    """Attempt transparent SSO login for anonymous users.
+
+    If the user is anonymous and the TTL cookie has expired (or is
+    absent), make a server-side request to the Profiles broker's
+    silent-login endpoint. If an active session is found, decrypt
+    the broker token, validate the nonce, and log the user in.
+
+    Network errors or broker downtime are caught so they never
+    block the original request.
+
+    Flask `before_request` invokes this with no args; `app` may be passed
+    explicitly. Same function object name/location as `dev/domain-switching`
+    so that branch's middleware ordering can find it.
+
+    Args:
+        app: Flask app, or `None` to use `current_app`.
+
+    Returns:
+        Response | None: If the user is anonymous and hasn't recently
+          checked for a Profiles login, returns a Flask redirect
+          response to send the user to the silent Profiles login check.
+          Otherwise, returns None.
+    """
+    # Lazy imports: utils.broker and views both import from this module, so
+    # top-level imports here would create a circular import at package load.
+    from .utils.broker import BrokerHelpers
+    from .views import sso_broker_login
+
+    if app is None:
+        # Parameter shadows the module-level current_app alias.
+        app = current_app._get_current_object()
+
+    # Silent SSO targets the UI app: skip configured paths (API, static,
+    # broker callback, webhooks, sitemap/robots/oai/help, etc.).
+    # Bare `/api` and `SCRIPT_NAME=/api` are handled separately so we do
+    # not match e.g. `/apiculture`. Broker callback also matches via
+    # endswith when mounted under a path prefix.
+    path = request.path or "/"
+    script = (request.script_root or "").rstrip("/")
+    skip_paths = app.config.get("SSO_SILENT_LOGIN_SKIP_PATHS", ())
+    if (
+        any(path.startswith(p) for p in skip_paths if p)
+        or path.rstrip("/") == "/api"
+        or script == "/api"
+        or path.rstrip("/").endswith("/sso/broker-callback")
+    ):
+        return
+
+    # Public record HTML/files: skip only for configured bot UAs.
+    # Humans on /records/ still run silent SSO.
+    if path.startswith("/records/"):
+        user_agent = request.headers.get("User-Agent") or ""
+        patterns = app.config.get("SSO_SILENT_LOGIN_SKIP_USER_AGENTS", ())
+        if not isinstance(patterns, (list, tuple)):
+            patterns = ()
+        ua_lower = user_agent.lower()
+        if user_agent and any(p.lower() in ua_lower for p in patterns if p):
+            return
+
+    cu = current_user._get_current_object()
+    if not getattr(cu, "is_anonymous", False):
+        return
+
+    if BrokerHelpers.ready_for_login_broker_check():
+        try:
+            # NOTE: This must return the redirect response to the browser.
+            # If we don't return it, the redirect is constructed but never sent
+            # to the browser, so the broker callback won't be hit.
+            return sso_broker_login(next=request.url, silent=True)
+
+        except Exception:
+            app.logger.exception("Silent SSO login check failed unexpectedly")
 
 
 class SessionBrokerAPIClient:

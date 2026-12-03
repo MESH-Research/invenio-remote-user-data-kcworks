@@ -71,6 +71,7 @@ from invenio_rdm_records.proxies import current_rdm_records_service
 from invenio_records_resources.proxies import current_service_registry
 from invenio_records_resources.services import Service
 from invenio_search.engine import dsl
+from invenio_search.engine import search as search_engine
 from invenio_users_resources.proxies import current_users_service
 from sqlalchemy.exc import NoResultFound
 
@@ -1379,6 +1380,16 @@ class NamesSyncService(Service):
                 service.delete(identity, orcid)
             except (PIDDoesNotExistError, NoResultFound):
                 pass
+            except search_engine.exceptions.NotFoundError:
+                # The unit of work commits the DB delete before the index
+                # delete runs, so the stub row is already gone. Only its
+                # search document was absent, which leaves nothing to clean up.
+                self.logger.info(
+                    "merge_cited_orcid_into_kc: cited stub %s already absent "
+                    "from the Names index for kc record %s",
+                    orcid,
+                    kc_record.get("id"),
+                )
             except Exception:
                 self.logger.warning(
                     "merge_cited_orcid_into_kc: kc record %s was updated but "

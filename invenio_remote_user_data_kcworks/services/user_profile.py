@@ -11,8 +11,10 @@ remote user-data sync (not the main `kcworks` package).
 """
 
 import json
+from collections.abc import Iterator
 from typing import Any, cast
 
+from flask import current_app
 from invenio_accounts.models import User, UserProfileDict
 from invenio_accounts.proxies import current_accounts
 
@@ -137,6 +139,34 @@ class UserProfileService:
         current_accounts.datastore.commit()
         return user_object
 
+    @staticmethod
+    def iter_users_keyset(batch_size: int = 200) -> Iterator[User]:
+        """Yield all users in ID order, one fully loaded batch at a time.
+
+        Each batch is loaded with a plain `LIMIT` query before any of its
+        rows are yielded. This avoids a server-side cursor (as used by
+        `yield_per`), which Postgres invalidates on any commit or rollback
+        on the same connection. Callers may therefore commit between users.
+
+        Args:
+            batch_size: Number of users to fetch per query.
+
+        Yields:
+            `User` rows in ascending `id` order.
+        """
+        last_id = 0
+        while True:
+            batch = (
+                User.query.filter(User.id > last_id)
+                .order_by(User.id)
+                .limit(batch_size)
+                .all()
+            )
+            if not batch:
+                return
+            last_id = batch[-1].id
+            yield from batch
+
     @classmethod
     def backfill_display_names(
         cls,
@@ -146,6 +176,7 @@ class UserProfileService:
         limit: int | None = None,
         sync_names: bool = False,
         commit_every: int = 100,
+        batch_size: int = 200,
     ) -> dict[str, int]:
         """Backfill persisted `user_profile.display_name` from name parts.
 
@@ -165,6 +196,8 @@ class UserProfileService:
             sync_names: When `True` and not `dry_run`, call Names upsert
                 for each updated user.
             commit_every: Commit DB session every N profile writes.
+            batch_size: Number of users fetched per query while walking
+                the users table.
 
         Returns:
             Stats: `users_scanned`, `updated`, `skipped_has_display`,
@@ -187,8 +220,9 @@ class UserProfileService:
         }
         pending_writes = 0
 
-        for user in User.query.order_by(User.id).yield_per(200):
+        for user in cls.iter_users_keyset(batch_size=batch_size):
             stats["users_scanned"] += 1
+            user_id = user.id
             try:
                 profile = dict(user.user_profile or {})
                 computed = cls.compute_display_name_from_profile(profile)
@@ -222,13 +256,22 @@ class UserProfileService:
                             )
                             if result is not None:
                                 stats["names_synced"] += 1
-                        except Exception:  # noqa: BLE001 - counted, not propagated
+                        except Exception:  # noqa: BLE001 - counted and logged
                             stats["names_errors"] += 1
+                            current_app.logger.warning(
+                                "display_name backfill: Names sync failed for "
+                                "user_id=%s",
+                                user_id,
+                                exc_info=True,
+                            )
 
                 stats["updated"] += 1
 
-            except Exception:  # noqa: BLE001 - counted, not propagated
+            except Exception:  # noqa: BLE001 - counted and logged
                 stats["errors"] += 1
+                current_app.logger.exception(
+                    "display_name backfill: failed for user_id=%s", user_id
+                )
 
         if not dry_run and pending_writes:
             db.session.commit()

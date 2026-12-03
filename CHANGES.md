@@ -1,5 +1,10 @@
 # Changes
 
+## 1.2.1 (2026-12-03)
+
+- **Display-name utilities**: Fix a bug in db access during the display names
+  utility CLI commands.
+
 ## 1.2.0 (2026-12-01)
 
 - **Google crawler support**: Exempt google scholar-related crawler bots and

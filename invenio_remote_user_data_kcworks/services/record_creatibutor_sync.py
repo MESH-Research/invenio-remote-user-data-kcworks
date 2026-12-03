@@ -57,6 +57,7 @@ from ..utils.record_metadata import (
     rewrite_kc_username,
     user_identifier_pairs,
 )
+from .user_profile import UserProfileService
 
 __all__ = ("RecordCreatibutorSyncService",)
 
@@ -630,7 +631,7 @@ class RecordCreatibutorSyncService(Service):
                 return stats
             users: Iterator[User] = iter([user])
         else:
-            users = User.query.order_by(User.id).yield_per(200)
+            users = UserProfileService.iter_users_keyset()
 
         for user in users:
             stats["users_scanned"] += 1

@@ -8,6 +8,7 @@
 
 import json
 
+from invenio_accounts.models import User
 from invenio_db import db
 
 from invenio_remote_user_data_kcworks.services.user_profile import UserProfileService
@@ -135,3 +136,62 @@ def test_backfill_display_names_fills_empty_only(user_factory):
     assert forced["updated"] >= 1
     db.session.refresh(kept.user)
     assert kept.user.user_profile.get("display_name") == "Custom, Kept"
+
+
+def test_iter_users_keyset_yields_every_user_with_commits_between(user_factory):
+    """Keyset paging yields each user once, in ID order, across batch edges.
+
+    The caller commits after every row, which invalidated the server-side
+    cursor used by the earlier `yield_per` iteration.
+    """
+    created = [
+        user_factory(
+            email=f"keyset{i}@example.org",
+            kc_username=f"keyset{i}",
+            oauth_id=f"keyset-oauth-{i}",
+        )
+        for i in range(5)
+    ]
+    expected_ids = {c.user.id for c in created}
+
+    seen: list[int] = []
+    for user in UserProfileService.iter_users_keyset(batch_size=2):
+        seen.append(user.id)
+        db.session.commit()
+
+    assert seen == sorted(set(seen))
+    assert expected_ids <= set(seen)
+
+
+def test_backfill_display_names_commits_past_first_batch(user_factory):
+    """Backfill with per-write commits completes across more than one batch.
+
+    With 210 users and `commit_every=1`, the second batch is fetched after
+    many commits. The old `yield_per(200)` iteration failed at that point with
+    `named cursor isn't valid anymore`.
+    """
+    user_count = 210
+    users = [
+        User(
+            email=f"bulk{i}@example.org",
+            active=True,
+            user_profile={
+                "name_parts": json.dumps({"first": f"First{i}", "last": "Bulk"}),
+            },
+        )
+        for i in range(user_count)
+    ]
+    db.session.add_all(users)
+    db.session.commit()
+    user_ids = [u.id for u in users]
+
+    stats = UserProfileService.backfill_display_names(
+        dry_run=False,
+        commit_every=1,
+    )
+
+    assert stats["errors"] == 0
+    assert stats["users_scanned"] >= user_count
+    for i, user_id in enumerate(user_ids):
+        refreshed = db.session.get(User, user_id)
+        assert refreshed.user_profile.get("display_name") == f"Bulk, First{i}"

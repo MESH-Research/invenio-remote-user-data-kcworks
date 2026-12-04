@@ -63,6 +63,7 @@ from typing import Any, Literal, cast
 
 import jellyfish
 from flask_principal import Identity
+from idutils import is_orcid, normalize_orcid
 from invenio_access.permissions import system_identity
 from invenio_accounts.models import User
 from invenio_accounts.proxies import current_accounts
@@ -297,12 +298,38 @@ class NamesSyncService(Service):
         return name_inverted, given, family, parts
 
     @staticmethod
+    def _normalize_orcid(raw: Any) -> str:
+        """Return the bare, valid ORCID iD for a raw profile value.
+
+        Uses the same `idutils.is_orcid` check as the Names
+        `orcid` identifier scheme, so a value accepted here will not
+        be rejected by `NameSchema` validation. Whitespace and the
+        `https://orcid.org/` URL prefix are stripped.
+
+        Args:
+            raw: The raw `identifier_orcid` value from a user profile.
+
+        Returns:
+            The normalized ORCID iD (`0000-0000-0000-0000` form), or
+            `""` when `raw` is empty, not a string, or not a valid ORCID.
+        """
+        if not isinstance(raw, str) or not raw.strip():
+            return ""
+        candidate = raw.strip()
+        if not is_orcid(candidate):
+            return ""
+        return normalize_orcid(candidate) or ""
+
+    @staticmethod
     def _build_identifiers(profile: dict) -> list[NameIdentifierDict]:
         """Build a Names `identifiers` list from a user profile dict.
 
         Mirrors both the KC username (`kc_username` scheme) and the
         user's ORCID iD (`orcid` scheme) when present (registered in
-        VOCABULARIES_NAMES_SCHEMES in invenio.cfg).
+        VOCABULARIES_NAMES_SCHEMES in invenio.cfg). The ORCID iD is
+        normalized to its bare form, and omitted when it is not a
+        valid ORCID (so one bad profile value cannot make the whole
+        Names record fail schema validation).
 
         Storing `kc_username` in `identifiers` (in addition to it
         being the PID) lets `NamesService.resolve(kc_username, "kc_username")`
@@ -316,10 +343,10 @@ class NamesSyncService(Service):
             possibly empty.
         """
         identifiers: list[NameIdentifierDict] = []
-        kc_username = profile.get("identifier_kc_username") or ""
+        kc_username = (profile.get("identifier_kc_username") or "").strip()
         if kc_username:
             identifiers.append({"scheme": "kc_username", "identifier": kc_username})
-        orcid = profile.get("identifier_orcid") or ""
+        orcid = NamesSyncService._normalize_orcid(profile.get("identifier_orcid"))
         if orcid:
             identifiers.append({"scheme": "orcid", "identifier": orcid})
         return identifiers
@@ -511,7 +538,17 @@ class NamesSyncService(Service):
             return None
 
         profile = dict(user.user_profile or {})
-        kc_username = profile.get("identifier_kc_username") or ""
+        kc_username = (profile.get("identifier_kc_username") or "").strip()
+        if not kc_username:
+            return None
+
+        raw_orcid = profile.get("identifier_orcid")
+        if raw_orcid and not self._normalize_orcid(raw_orcid):
+            self.logger.warning(
+                "build_name_payload_from_user: ignoring invalid "
+                "identifier_orcid for user_id=%s",
+                user.id,
+            )
 
         name_inverted, given, family, parts = self._format_name_parts(profile)
         # Final fallback: make sure we always satisfy
@@ -833,7 +870,7 @@ class NamesSyncService(Service):
 
         # If the user has an ORCID, merge any citation-triggered Names entry
         profile = dict(user.user_profile or {})
-        orcid = profile.get("identifier_orcid") or ""
+        orcid = self._normalize_orcid(profile.get("identifier_orcid"))
         if orcid and item is not None:
             # RecordItem.__getitem__ reads from dumped `.data`; dicts
             # are mutated directly. Either way we pass a dict into merge.

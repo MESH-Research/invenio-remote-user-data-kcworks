@@ -34,6 +34,7 @@ dependencies = [
   "invenio-group-collections-kcworks",
   "invenio-search",
   "invenio-utilities-tuw",
+  "idutils",                           # ORCID validation/normalization for Names identifiers
   "jellyfish",                         # Phonetic encoding (Metaphone) for Names dedup sweep
   "marshmallow-utils>=0.12",           # EDTFLevel2DateString (used by invenio-rdm-records thesis)
   "pydantic",

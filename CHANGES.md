@@ -1,5 +1,10 @@
 # Changes
 
+## 1.3.0 (2026-12-03)
+
+- **Avatar images**: Ingest user avatar image URLs from Profiles for dispaly in
+  KCWorks.
+
 ## 1.2.1 (2026-12-03)
 
 - **Display-name utilities**: Fix a bug in db access during the display names

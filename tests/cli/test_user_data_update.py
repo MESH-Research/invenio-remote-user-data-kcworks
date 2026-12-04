@@ -60,6 +60,10 @@ def _expected_calculated_user_data(api: APIResponse, user):
         new_data["user_profile"]["affiliations"] = profile.institutional_affiliation
     if profile.orcid and profile.orcid != "":
         new_data["user_profile"]["identifier_orcid"] = profile.orcid
+    if profile.avatar and profile.avatar.strip():
+        new_data["user_profile"]["avatar_url"] = profile.avatar.strip()
+    elif new_data["user_profile"].get("avatar_url"):
+        new_data["user_profile"]["avatar_url"] = ""
     new_data["user_profile"]["identifier_kc_username"] = profile.username
     new_data["username"] = profile.username
     new_data["email"] = profile.email

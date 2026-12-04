@@ -504,8 +504,9 @@ class CILogonHelpers:
                'username', 'email', 'preferences' (including visibility
                flags), and 'user_profile' nested dict with 'full_name',
                'display_name' (inverted), 'name_parts' (JSON string),
-               'identifier_kc_username', optional 'affiliations' and
-               'identifier_orcid', etc. (see CalculatedUserDataDict in types.py).
+               'identifier_kc_username', optional 'affiliations',
+               'identifier_orcid' and 'avatar_url', etc. (see
+               CalculatedUserDataDict in types.py).
         """
         initial_user_data = {
             "username": user.username,
@@ -551,6 +552,14 @@ class CILogonHelpers:
             new_data["user_profile"]["affiliations"] = profile.institutional_affiliation
         if profile.orcid and profile.orcid != "":
             new_data["user_profile"]["identifier_orcid"] = profile.orcid
+        # The Profiles avatar image URL (Gravatar or Profiles media). Cleared
+        # when Profiles no longer reports one so a removed image does not
+        # linger; the avatar endpoint then falls back to the letter icon.
+        remote_avatar = (profile.avatar or "").strip()
+        if remote_avatar:
+            new_data["user_profile"]["avatar_url"] = remote_avatar
+        elif new_data["user_profile"].get("avatar_url"):
+            new_data["user_profile"]["avatar_url"] = ""
         new_data["user_profile"]["identifier_kc_username"] = profile.username
         new_data["username"] = profile.username
         new_data["email"] = profile.email

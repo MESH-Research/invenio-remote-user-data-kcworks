@@ -195,6 +195,70 @@ def test_calculate_user_changes_keeps_local_affiliation_when_remote_blank(base_a
         assert new_data["user_profile"]["extra"] == "kept"
 
 
+def test_calculate_user_changes_stores_remote_avatar_url(base_app):
+    """A non-empty Profiles avatar becomes `user_profile["avatar_url"]`."""
+    avatar = (
+        "https://kcommons-newprofiles.s3.amazonaws.com/media/profile_images/"
+        "8ea42322d1e64e07a5784a31231f85f2.jpg"
+    )
+    with base_app.app_context():
+        api = minimal_api_response(
+            "sub-x",
+            username="u",
+            name="N",
+            email="n@example.org",
+            first_name="N",
+            last_name="U",
+            avatar=f" {avatar} ",
+            groups=[],
+        )
+        user = _mock_user(user_profile={"avatar_url": "https://old.example.org/a.jpg"})
+        changes, new_data = CILogonHelpers.calculate_user_changes(api, user)
+
+        assert new_data["user_profile"]["avatar_url"] == avatar
+        assert changes["user_profile"]["avatar_url"] == avatar
+
+
+@pytest.mark.parametrize("remote_avatar", [None, "", "   "])
+def test_calculate_user_changes_clears_avatar_url_when_remote_blank(
+    base_app, remote_avatar
+):
+    """A blank Profiles avatar clears a previously stored `avatar_url`."""
+    with base_app.app_context():
+        api = minimal_api_response(
+            "sub-x",
+            username="u",
+            name="N",
+            email="n@example.org",
+            first_name="N",
+            last_name="U",
+            avatar=remote_avatar,
+            groups=[],
+        )
+        user = _mock_user(user_profile={"avatar_url": "https://old.example.org/a.jpg"})
+        _, new_data = CILogonHelpers.calculate_user_changes(api, user)
+
+        assert new_data["user_profile"]["avatar_url"] == ""
+
+
+def test_calculate_user_changes_omits_avatar_url_when_never_set(base_app):
+    """No remote avatar and no stored one leaves `avatar_url` out entirely."""
+    with base_app.app_context():
+        api = minimal_api_response(
+            "sub-x",
+            username="u",
+            name="N",
+            email="n@example.org",
+            first_name="N",
+            last_name="U",
+            avatar=None,
+            groups=[],
+        )
+        _, new_data = CILogonHelpers.calculate_user_changes(api, _mock_user())
+
+        assert "avatar_url" not in new_data["user_profile"]
+
+
 @pytest.mark.parametrize(
     "remote_data,starting_data,new_data,user_changes",
     [

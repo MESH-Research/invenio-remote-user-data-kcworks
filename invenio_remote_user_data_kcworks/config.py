@@ -217,6 +217,7 @@ SSO_SILENT_LOGIN_SKIP_PATHS = (
 
 # Substrings matched (case-insensitive) against User-Agent on `/records/` so
 # Google/Scholar crawlers skip silent SSO. Override in site config if needed.
+# Record `/preview/` paths always skip silent SSO in code (iframe embedding).
 SSO_SILENT_LOGIN_SKIP_USER_AGENTS = ("Googlebot", "Googlebot-IA")
 
 

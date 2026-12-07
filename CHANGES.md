@@ -1,5 +1,10 @@
 # Changes
 
+## 1.3.1 (2026-12-07)
+
+- **SSO checks**: Exclude detail page file previews (in iframes) from SSO
+  checks.
+
 ## 1.3.0 (2026-12-03)
 
 - **Avatar images**: Ingest user avatar image URLs from Profiles for dispaly in

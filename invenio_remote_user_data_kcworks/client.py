@@ -72,7 +72,12 @@ def sso_silent_login_check(app: Flask | None = None) -> Response | None:
 
     # Public record HTML/files: skip only for configured bot UAs.
     # Humans on /records/ still run silent SSO.
+    # Record file preview URLs load in an iframe; the parent page already
+    # ran silent SSO, and redirecting the iframe to Profiles is blocked by
+    # CSP frame-src (and is the wrong place for an SSO hop).
     if path.startswith("/records/"):
+        if "/preview/" in path:
+            return
         user_agent = request.headers.get("User-Agent") or ""
         patterns = app.config.get("SSO_SILENT_LOGIN_SKIP_USER_AGENTS", ())
         if not isinstance(patterns, (list, tuple)):

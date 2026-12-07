@@ -2533,12 +2533,13 @@ wheels = [
 
 [[package]]
 name = "invenio-remote-user-data-kcworks"
-version = "1.2.1"
+version = "1.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "celery" },
     { name = "click" },
     { name = "deepdiff" },
+    { name = "idutils" },
     { name = "invenio-app-rdm" },
     { name = "invenio-communities" },
     { name = "invenio-group-collections-kcworks" },
@@ -2583,6 +2584,7 @@ requires-dist = [
     { name = "click" },
     { name = "coverage", marker = "extra == 'tests'" },
     { name = "deepdiff", specifier = ">=9.1" },
+    { name = "idutils" },
     { name = "invenio-app-rdm", specifier = "<14" },
     { name = "invenio-communities" },
     { name = "invenio-group-collections-kcworks", editable = "../invenio-group-collections-kcworks" },

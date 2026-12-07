@@ -177,6 +177,19 @@ def test_sso_still_runs_for_browser_on_records(base_app, client):
     assert response.headers["Location"].startswith(sso_check_url)
 
 
+def test_sso_skipped_for_record_file_preview(base_app, client):
+    """Record file preview paths skip silent SSO (iframe embedding)."""
+    response = client.get(
+        "/records/abcde-12345/preview/example.pdf",
+        headers={
+            "Cookie": "",
+            "User-Agent": "Mozilla/5.0 (Macintosh) Chrome/120.0.0.0",
+        },
+    )
+    location = response.headers.get("Location") or ""
+    assert "silent-login" not in location
+
+
 def test_sso_still_runs_when_user_agent_missing(base_app, client):
     """Missing User-Agent on /records/ does not skip silent SSO."""
     sso_check_url = base_app.config.get("SSO_BROKER_SILENT_LOGIN_URL")

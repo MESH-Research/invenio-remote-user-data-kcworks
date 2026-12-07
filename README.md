@@ -1,6 +1,6 @@
 # Invenio Remote User Data Service for Knowledge Commons Works
 
-Version 1.3.0
+Version 1.3.1
 
 - First post-beta release \*
 

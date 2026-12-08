@@ -29,7 +29,7 @@ from ..proxies import (
     current_remote_user_data_service as user_data_service,
 )
 from ..services.user_profile import UserProfileService
-from ..tasks import do_ingest_profiles_dump, sync_user_to_names
+from ..tasks import do_ingest_profiles_dump, do_user_created, sync_user_to_names
 
 
 @click.group(name="users")
@@ -255,8 +255,8 @@ def backfill_display_names(
     is_flag=True,
     default=False,
     help=(
-        "Update by username. If true, the provided ID(s) should be "
-        "usernames from the remote service."
+        "Treat each ID as a KC username. Refreshes an existing KCWorks "
+        "account, or creates one from Profiles when none exists."
     ),
 )
 @with_appcontext
@@ -283,9 +283,10 @@ def update_user_data(
         match the SAML IDP listed in the UserIdentity table.
     by_email (bool): Flag to update by email. If true, the ID(s) should
         be one or more email addresses.
-    by_username (bool): Flag to update by remote username. If true,
-        the ID(s) should be one or more usernames from the remote
-        service.
+    by_username (bool): Flag to sync by KC username. If true, each ID
+        is a KC username. An existing KCWorks account is refreshed from
+        Profiles. If none exists, one is created. Profiles status
+        callbacks are not sent.
     """
     print(
         f"Updating {'all ' if len(ids) == 0 else ''}"
@@ -294,6 +295,7 @@ def update_user_data(
     )
     counter = 0
     successes = []
+    created = []
     unchanged = []
     failures = []
     not_found_remote = []
@@ -301,11 +303,13 @@ def update_user_data(
     timed_out = []
     invalid_responses = []
 
+    idp = source
     sources = ["cilogon", source]
 
     expanded_ids = []
     for i in ids:
-        if re.match(r"\d+-\d+", i):
+        # KC usernames are literal. A value like "10-12" is not an id range.
+        if not by_username and re.match(r"\d+-\d+", i):
             start, end = i.split("-")
             for j in range(int(start), int(end) + 1):
                 expanded_ids.append(j)
@@ -319,6 +323,47 @@ def update_user_data(
         if not groups:
             for i in ids:
                 counter += 1
+                if by_username:
+                    kc_username = str(i).strip()
+                    if not kc_username:
+                        print(f"Could not sync {i!r}: empty KC username.")
+                        not_found_remote.append(i)
+                        continue
+                    try:
+                        prior = user_data_service.find_local_user_by_kc_username(
+                            kc_username
+                        )
+                        result = do_user_created(
+                            idp,
+                            kc_username=kc_username,
+                            resolve_sub_from_username=True,
+                            update_existing=True,
+                            send_status_callback=False,
+                            run_synchronously=True,
+                        )
+                    except Exception as exc:
+                        print(f"Failed to sync {kc_username}: {exc}")
+                        failures.append(kc_username)
+                        continue
+
+                    if isinstance(result, int):
+                        if prior is not None:
+                            print(f"Updated KCWorks user {result} for {kc_username}")
+                            successes.append(kc_username)
+                        else:
+                            print(f"Created KCWorks user {result} for {kc_username}")
+                            created.append(kc_username)
+                    elif isinstance(result, dict) and result.get("status") == "timeout":
+                        print(f"Timed out syncing {kc_username}")
+                        timed_out.append(kc_username)
+                    else:
+                        print(
+                            f"Could not sync {kc_username}: no Profiles profile, "
+                            "or the KCWorks account could not be created."
+                        )
+                        not_found_remote.append(kc_username)
+                    continue
+
                 if by_email:
                     user = current_datastore.get_user_by_email(i)
 
@@ -330,14 +375,6 @@ def update_user_data(
                         if user_ident:
                             break
 
-                elif by_username:
-                    for source in sources:
-                        user_ident = UserIdentity.query.filter_by(
-                            id=i, method=source
-                        ).one_or_none()
-
-                        if user_ident:
-                            break
                 else:
                     for source in sources:
                         user_ident = UserIdentity.query.filter_by(
@@ -403,6 +440,8 @@ def update_user_data(
                 print(f"Failed to update {u.id}")
                 failures.append(u.id)
     print(f"All done updating {counter} {'users' if not groups else 'groups'}")
+    if len(created):
+        print(f"Created {len(created)} KCWorks accounts: {created}")
     if len(successes):
         print(f"Successfully updated {len(successes)} records.")
     if len(unchanged):

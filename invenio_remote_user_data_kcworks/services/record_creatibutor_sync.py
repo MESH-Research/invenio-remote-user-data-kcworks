@@ -47,6 +47,9 @@ from invenio_access.permissions import system_identity
 from invenio_accounts.models import User
 from invenio_accounts.proxies import current_accounts
 from invenio_rdm_records.proxies import current_rdm_records_service
+from invenio_rdm_records.records.systemfields.deletion_status import (
+    RecordDeletionStatusEnum,
+)
 from invenio_records_resources.services import Service
 from invenio_search.engine import dsl
 from invenio_search.proxies import current_search_client
@@ -116,6 +119,24 @@ class RecordCreatibutorSyncService(Service):
         )
 
     @staticmethod
+    def _published_only_filter() -> dsl.query.Query:
+        """Match only non-soft-deleted published records.
+
+        Soft-deleted / marked records stay in the published index but
+        `can_edit` is disabled for them, so rewrite paths that call
+        `edit()` would otherwise fail with `PermissionDeniedError`.
+        Drafts do not use this field the same way; callers apply this
+        only when scanning `rdmrecords-records`.
+
+        Returns:
+            A term query for `deletion_status` = published (`P`).
+        """
+        return dsl.Q(
+            "term",
+            **{"deletion_status": RecordDeletionStatusEnum.PUBLISHED.value},
+        )
+
+    @staticmethod
     def _creator_kc_usernames(record_data: dict[str, Any]) -> list[str]:
         """Return kc_username identifier values on creators[0], if present.
 
@@ -170,7 +191,8 @@ class RecordCreatibutorSyncService(Service):
         Queries OpenSearch directly on `rdmrecords-records` or
         `rdmrecords-drafts` (per `drafts`) with an identifier filter, then
         yields IDs whose full source metadata has a `kc_username` scheme
-        equal to `old_username`.
+        equal to `old_username`. Published scans also require
+        `deletion_status` = published so soft-deleted records are skipped.
 
         Args:
             old_username: The pre-rename KC username.
@@ -200,6 +222,8 @@ class RecordCreatibutorSyncService(Service):
         search = dsl.Search(
             using=current_search_client, index=index_alias
         ).filter(self._identifier_filter(old_username))
+        if not drafts:
+            search = search.filter(self._published_only_filter())
 
         raw_hits = 0
         matched = 0
@@ -508,7 +532,8 @@ class RecordCreatibutorSyncService(Service):
 
         Unlike `_scan_ids`, this does not post-filter on `kc_username` scheme;
         callers that rewrite by profile identifier pairs apply scheme checks
-        in `rewrite_creatibutor_display_names`.
+        in `rewrite_creatibutor_display_names`. Published scans also require
+        `deletion_status` = published so soft-deleted records are skipped.
 
         Args:
             identifier: Creatibutor identifier value to match.
@@ -527,6 +552,8 @@ class RecordCreatibutorSyncService(Service):
             .filter(self._identifier_filter(identifier))
             .source(["id"])
         )
+        if not drafts:
+            search = search.filter(self._published_only_filter())
         for hit in search.scan():
             source = hit.to_dict() if hasattr(hit, "to_dict") else dict(hit)
             record_id = source.get("id") or getattr(hit, "meta", {}).get("id")

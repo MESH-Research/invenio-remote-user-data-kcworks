@@ -274,6 +274,102 @@ def test_backfill_background_dispatches_celery_task(runner):
 
 
 # ---------------------------------------------------------------------------
+# `user-data users update --by-username`
+# ---------------------------------------------------------------------------
+
+
+def test_users_update_by_username_creates_when_no_local_account(runner):
+    """A KC username with no local account is provisioned via `do_user_created`."""
+    fake_created = MagicMock(return_value=42)
+    fake_service = MagicMock()
+    fake_service.find_local_user_by_kc_username.return_value = None
+    with (
+        patch.object(users_cli_mod, "do_user_created", fake_created),
+        patch.object(users_cli_mod, "user_data_service", fake_service),
+    ):
+        result = runner.invoke(
+            cli,
+            [
+                "users",
+                "update",
+                "alice",
+                "--by-username",
+                "--source",
+                "knowledgeCommons",
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    fake_service.find_local_user_by_kc_username.assert_called_once_with("alice")
+    fake_created.assert_called_once_with(
+        "knowledgeCommons",
+        kc_username="alice",
+        resolve_sub_from_username=True,
+        update_existing=True,
+        send_status_callback=False,
+        run_synchronously=True,
+    )
+    assert "Created KCWorks user 42 for alice" in result.output
+    assert "Created 1 KCWorks accounts" in result.output
+
+
+def test_users_update_by_username_updates_existing_account(runner):
+    """A KC username that already has a local account is reported as updated."""
+    fake_created = MagicMock(return_value=7)
+    fake_service = MagicMock()
+    fake_service.find_local_user_by_kc_username.return_value = MagicMock(id=7)
+    with (
+        patch.object(users_cli_mod, "do_user_created", fake_created),
+        patch.object(users_cli_mod, "user_data_service", fake_service),
+    ):
+        result = runner.invoke(cli, ["users", "update", "alice", "-n"])
+
+    assert result.exit_code == 0, result.output
+    assert "Updated KCWorks user 7 for alice" in result.output
+    assert "Successfully updated 1 records." in result.output
+    assert "Created KCWorks user" not in result.output
+
+
+def test_users_update_by_username_reports_missing_profile(runner):
+    """A KC username Profiles cannot provision is reported, not created."""
+    fake_created = MagicMock(return_value=None)
+    fake_service = MagicMock()
+    fake_service.find_local_user_by_kc_username.return_value = None
+    with (
+        patch.object(users_cli_mod, "do_user_created", fake_created),
+        patch.object(users_cli_mod, "user_data_service", fake_service),
+    ):
+        result = runner.invoke(cli, ["users", "update", "missing-user", "-n"])
+
+    assert result.exit_code == 0, result.output
+    assert "Could not sync missing-user" in result.output
+    assert "No user found on remote service" in result.output
+    assert "Created KCWorks user" not in result.output
+
+
+def test_users_update_by_username_does_not_expand_id_ranges(runner):
+    """A KC username that looks like an id range is passed through unchanged."""
+    fake_created = MagicMock(return_value=3)
+    fake_service = MagicMock()
+    fake_service.find_local_user_by_kc_username.return_value = None
+    with (
+        patch.object(users_cli_mod, "do_user_created", fake_created),
+        patch.object(users_cli_mod, "user_data_service", fake_service),
+    ):
+        result = runner.invoke(cli, ["users", "update", "10-12", "--by-username"])
+
+    assert result.exit_code == 0, result.output
+    fake_created.assert_called_once_with(
+        "knowledgeCommons",
+        kc_username="10-12",
+        resolve_sub_from_username=True,
+        update_existing=True,
+        send_status_callback=False,
+        run_synchronously=True,
+    )
+
+
+# ---------------------------------------------------------------------------
 # `user-data users ingest-profiles-dump`
 # ---------------------------------------------------------------------------
 

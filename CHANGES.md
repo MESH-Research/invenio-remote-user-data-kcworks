@@ -1,5 +1,10 @@
 # Changes
 
+## 1.3.2 (2026-12-08)
+
+- **CLI update**: Add KC userdata sync and create to the user-data users update
+  command.
+
 ## 1.3.1 (2026-12-07)
 
 - **SSO checks**: Exclude detail page file previews (in iframes) from SSO

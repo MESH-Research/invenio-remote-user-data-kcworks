@@ -264,7 +264,11 @@ def _make_scan_hit(record_id: str, metadata: dict[str, Any]):
 
 
 def _make_search_obj(*hits: MagicMock) -> MagicMock:
-    """Return a Search DSL mock that chains `.filter()` and yields scan hits."""
+    """Return a Search DSL mock that chains `.filter()` and yields scan hits.
+
+    Published rewrites call `.filter()` twice (identifier + published-only);
+    drafts call it once. Returning `self` from each `.filter()` covers both.
+    """
     search_obj = MagicMock()
     search_obj.filter.return_value = search_obj
     search_obj.scan.return_value = iter(hits)
@@ -323,7 +327,8 @@ class TestRewritePublished:
 
         search_cls.assert_called_once()
         assert "rdmrecords-records" in search_cls.call_args.kwargs["index"]
-        search_obj.filter.assert_called_once()
+        # Identifier match, then deletion_status=P so soft-deleted hits are skipped.
+        assert search_obj.filter.call_count == 2
         records_mock.edit.assert_called_once()
         records_mock.update_draft.assert_called_once()
         records_mock.publish.assert_called_once()

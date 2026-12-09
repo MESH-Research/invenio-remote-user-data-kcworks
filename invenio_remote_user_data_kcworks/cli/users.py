@@ -16,7 +16,9 @@ the CLI process.
 """
 
 import re
+from collections.abc import Mapping
 from pprint import pprint
+from typing import Any
 
 import click
 from flask.cli import with_appcontext
@@ -29,7 +31,17 @@ from ..proxies import (
     current_remote_user_data_service as user_data_service,
 )
 from ..services.user_profile import UserProfileService
-from ..tasks import do_ingest_profiles_dump, do_user_created, sync_user_to_names
+from ..tasks import (
+    _pace_ingest_rows,
+    do_ingest_profiles_dump,
+    do_user_created,
+    sync_user_to_names,
+)
+from ..utils.profile_field_filter import (
+    ALLOWED_ONLY_FIELDS,
+    local_field_is_empty,
+    validate_only_field,
+)
 
 
 @click.group(name="users")
@@ -218,6 +230,56 @@ def backfill_display_names(
     )
 
 
+def _classify_update_result(
+    label: Any,
+    update_result: tuple[Any, ...] | None,
+    *,
+    successes: list,
+    unchanged: list,
+    failures: list,
+    not_found_remote: list,
+    timed_out: list,
+    invalid_responses: list,
+) -> None:
+    """Append `label` to the matching summary bucket for an update result."""
+    if not update_result:
+        print(f"Failed to update {label}")
+        failures.append(label)
+        return
+
+    user_changes = update_result[1]
+    group_changes = update_result[3] if len(update_result) > 3 else {}
+    if isinstance(user_changes, Mapping) and user_changes.get("error") == "not_found":
+        not_found_remote.append(label)
+        return
+    if isinstance(user_changes, Mapping) and user_changes.get("error") == "timeout":
+        print(f"Timeout updating {label}")
+        timed_out.append(label)
+        return
+    if (
+        isinstance(user_changes, Mapping)
+        and user_changes.get("error") == "invalid_response"
+    ):
+        print(f"Invalid response updating {label}")
+        invalid_responses.append(label)
+        return
+
+    no_user_changes = isinstance(user_changes, Mapping) and len(user_changes) == 0
+    added_groups = []
+    dropped_groups = []
+    if isinstance(group_changes, Mapping):
+        added_groups = group_changes.get("added_groups") or []
+        dropped_groups = group_changes.get("dropped_groups") or []
+    if no_user_changes and not added_groups and not dropped_groups:
+        print(f"No updates necessary for {label}")
+        unchanged.append(label)
+        return
+
+    print(f"Updated user {label}")
+    pprint(update_result)
+    successes.append(label)
+
+
 @users_cli.command(name="update")
 @click.argument("ids", nargs=-1)
 @click.option(
@@ -259,6 +321,44 @@ def backfill_display_names(
         "account, or creates one from Profiles when none exists."
     ),
 )
+@click.option(
+    "--rate-per-second",
+    type=click.FloatRange(0),
+    default=2,
+    show_default=True,
+    help=(
+        "Maximum Profiles fetches / sync attempts per second. `0` disables "
+        "pacing. Fractional values allowed (e.g. `0.5` = one user every 2s). "
+        "Skips from `--only-if-empty` do not consume a slot."
+    ),
+)
+@click.option(
+    "--only-field",
+    type=click.Choice(sorted(ALLOWED_ONLY_FIELDS), case_sensitive=True),
+    default=None,
+    help=(
+        "Apply the full Profiles sync only when this field differs from the "
+        "remote value. If it is unchanged, skip the write."
+    ),
+)
+@click.option(
+    "--only-if-empty",
+    is_flag=True,
+    default=False,
+    help=(
+        "With `--only-field`, skip the Profiles fetch when the local field is "
+        "already non-empty. Requires `--only-field`."
+    ),
+)
+@click.option(
+    "--limit",
+    type=int,
+    default=None,
+    help=(
+        "Stop after this many Profiles sync attempts (users not skipped by "
+        "`--only-if-empty`). Default: no limit."
+    ),
+)
 @with_appcontext
 def update_user_data(
     ids: list,
@@ -266,6 +366,10 @@ def update_user_data(
     source: str,
     by_email: bool,
     by_username: bool,
+    rate_per_second: float,
+    only_field: str | None,
+    only_if_empty: bool,
+    limit: int | None,
 ):
     """Update user or group metadata from the remote data service.
 
@@ -287,16 +391,36 @@ def update_user_data(
         is a KC username. An existing KCWorks account is refreshed from
         Profiles. If none exists, one is created. Profiles status
         callbacks are not sent.
+    rate_per_second (float): Cap on sync attempts per second (`0` = unlimited).
+    only_field (str | None): Optional syncable field gate.
+    only_if_empty (bool): Skip Profiles fetch when local `only_field` is set.
+    limit (int | None): Max sync attempts before stopping.
+
+    Raises:
+        click.UsageError: When `--only-if-empty` is set without `--only-field`,
+            when `--limit` is less than 1, or when field filters are combined
+            with `--groups`.
     """
+    if only_if_empty and not only_field:
+        raise click.UsageError("--only-if-empty requires --only-field")
+    if only_field is not None:
+        only_field = validate_only_field(only_field)
+    if limit is not None and limit < 1:
+        raise click.UsageError("--limit must be >= 1")
+    if groups and (only_field or only_if_empty):
+        raise click.UsageError("--only-field / --only-if-empty apply only to users")
+
     print(
         f"Updating {'all ' if len(ids) == 0 else ''}"
         f"{'users' if not groups else 'groups'} "
-        f"{','.join(ids)}"
+        f"{','.join(str(i) for i in ids)}"
     )
     counter = 0
+    attempts = 0
     successes = []
     created = []
     unchanged = []
+    skipped_has_field = []
     failures = []
     not_found_remote = []
     not_found_local = []
@@ -305,23 +429,34 @@ def update_user_data(
 
     idp = source
     sources = ["cilogon", source]
+    last_row_started_at: float | None = None
+
+    def _pace() -> None:
+        nonlocal last_row_started_at
+        last_row_started_at = _pace_ingest_rows(
+            last_row_started_at=last_row_started_at,
+            rate_per_second=rate_per_second,
+        )
+
+    def _under_limit() -> bool:
+        return limit is None or attempts < limit
 
     expanded_ids = []
     for i in ids:
         # KC usernames are literal. A value like "10-12" is not an id range.
-        if not by_username and re.match(r"\d+-\d+", i):
-            start, end = i.split("-")
+        if not by_username and re.match(r"\d+-\d+", str(i)):
+            start, end = str(i).split("-")
             for j in range(int(start), int(end) + 1):
                 expanded_ids.append(j)
         else:
             expanded_ids.append(i)
-    ids = expanded_ids
-
-    ids = sorted(list(set(ids)))
+    ids = sorted(list(set(expanded_ids)), key=lambda x: str(x))
 
     if len(ids) > 0:
         if not groups:
             for i in ids:
+                if not _under_limit():
+                    break
                 counter += 1
                 if by_username:
                     kc_username = str(i).strip()
@@ -333,6 +468,44 @@ def update_user_data(
                         prior = user_data_service.find_local_user_by_kc_username(
                             kc_username
                         )
+                        if (
+                            prior is not None
+                            and only_if_empty
+                            and only_field
+                            and not local_field_is_empty(prior, only_field)
+                        ):
+                            print(
+                                f"Skipping {kc_username}: local {only_field} "
+                                "already set"
+                            )
+                            skipped_has_field.append(kc_username)
+                            continue
+
+                        if prior is not None and only_field:
+                            _pace()
+                            attempts += 1
+                            update_result = user_data_service.update_user_from_remote(
+                                system_identity,
+                                prior.id,
+                                idp,
+                                kc_username=kc_username,
+                                only_field=only_field,
+                                only_if_empty=False,
+                            )
+                            _classify_update_result(
+                                kc_username,
+                                update_result,
+                                successes=successes,
+                                unchanged=unchanged,
+                                failures=failures,
+                                not_found_remote=not_found_remote,
+                                timed_out=timed_out,
+                                invalid_responses=invalid_responses,
+                            )
+                            continue
+
+                        _pace()
+                        attempts += 1
                         result = do_user_created(
                             idp,
                             kc_username=kc_username,
@@ -364,86 +537,136 @@ def update_user_data(
                         not_found_remote.append(kc_username)
                     continue
 
+                user_ident = None
+                local_user = None
                 if by_email:
-                    user = current_datastore.get_user_by_email(i)
-
-                    for source in sources:
+                    local_user = current_datastore.get_user_by_email(i)
+                    if local_user is None:
+                        print(f"No local user found for email {i}")
+                        not_found_local.append(i)
+                        continue
+                    for method in sources:
                         user_ident = UserIdentity.query.filter_by(
-                            id_user=user.id, method=source
+                            id_user=local_user.id, method=method
                         ).one_or_none()
-
                         if user_ident:
                             break
-
                 else:
-                    for source in sources:
+                    for method in sources:
                         user_ident = UserIdentity.query.filter_by(
-                            id_user=int(i), method=source
+                            id_user=int(i), method=method
                         ).one_or_none()
-
                         if user_ident:
                             break
+                    if user_ident is not None:
+                        local_user = current_datastore.get_user_by_id(
+                            user_ident.id_user
+                        )
 
-                if not user_ident:
+                if not user_ident or local_user is None:
                     print(f"No remote registration found for {i}")
                     not_found_local.append(i)
                     continue
 
+                if (
+                    only_if_empty
+                    and only_field
+                    and not local_field_is_empty(local_user, only_field)
+                ):
+                    print(f"Skipping {i}: local {only_field} already set")
+                    skipped_has_field.append(i)
+                    continue
+
+                _pace()
+                attempts += 1
                 update_result = user_data_service.update_user_from_remote(
-                    system_identity, user_ident.id_user, source, user_ident.id
+                    system_identity,
+                    user_ident.id_user,
+                    idp,
+                    user_ident.id,
+                    only_field=only_field,
+                    only_if_empty=False,
                 )
-                pprint(update_result)
-                successes.append(i)
+                _classify_update_result(
+                    i,
+                    update_result,
+                    successes=successes,
+                    unchanged=unchanged,
+                    failures=failures,
+                    not_found_remote=not_found_remote,
+                    timed_out=timed_out,
+                    invalid_responses=invalid_responses,
+                )
     else:
         users = current_users_service.scan(identity=system_identity)
         for u in users.hits:
+            if not _under_limit():
+                break
             counter += 1
 
-            for source in sources:
+            user_ident = None
+            for method in sources:
                 user_ident = UserIdentity.query.filter_by(
-                    id_user=u.id, method=source
+                    id_user=u.id, method=method
                 ).one_or_none()
-
                 if user_ident:
                     break
 
             if not user_ident:
                 print(f"No remote registration found for {u.id}")
-                not_found_local.append(i)
+                not_found_local.append(u.id)
+                continue
+
+            local_user = current_datastore.get_user_by_id(user_ident.id_user)
+            if local_user is None:
+                print(f"No local user found for {u.id}")
+                not_found_local.append(u.id)
+                continue
+
+            if (
+                only_if_empty
+                and only_field
+                and not local_field_is_empty(local_user, only_field)
+            ):
+                print(f"Skipping {u.id}: local {only_field} already set")
+                skipped_has_field.append(u.id)
                 continue
 
             try:
+                _pace()
+                attempts += 1
                 update_result = user_data_service.update_user_from_remote(
-                    system_identity, user_ident.id_user, source, user_ident.id
+                    system_identity,
+                    user_ident.id_user,
+                    idp,
+                    user_ident.id,
+                    only_field=only_field,
+                    only_if_empty=False,
                 )
-                if not update_result:
-                    print(f"Failed to update {u.id}")
-                    failures.append(u.id)
-                if update_result[1].get("error", "") == "not_found":
-                    not_found_remote.append(u.id)
-                elif update_result[1].get("error", "") == "timeout":
-                    print(f"Timeout updating {u.id}")
-                    timed_out.append(u.id)
-                elif update_result[1].get("error", "") == "invalid_response":
-                    print(f"Invalid response updating {u.id}")
-                    invalid_responses.append(u.id)
-                elif (
-                    len(update_result[1].keys()) == 0 and len(update_result[2]) == 0
-                ) and "error" not in update_result[1].keys():
-                    print(f"No new data on remote server for {u.id}")
-                    unchanged.append(u.id)
-                elif update_result:
-                    print(f"Updated user {u.id}")
-                    pprint(update_result)
-                    successes.append(u.id)
-            except Exception:
-                print(f"Failed to update {u.id}")
+                _classify_update_result(
+                    u.id,
+                    update_result,
+                    successes=successes,
+                    unchanged=unchanged,
+                    failures=failures,
+                    not_found_remote=not_found_remote,
+                    timed_out=timed_out,
+                    invalid_responses=invalid_responses,
+                )
+            except Exception as exc:
+                print(f"Failed to update {u.id}: {exc}")
                 failures.append(u.id)
     print(f"All done updating {counter} {'users' if not groups else 'groups'}")
+    print(f"Profiles sync attempts: {attempts}")
     if len(created):
         print(f"Created {len(created)} KCWorks accounts: {created}")
     if len(successes):
         print(f"Successfully updated {len(successes)} records.")
+    if len(skipped_has_field):
+        print(
+            f"Skipped {len(skipped_has_field)} records with local "
+            f"{only_field} already set: {skipped_has_field}"
+        )
     if len(unchanged):
         print(f"No updates necessary for {len(unchanged)} records: {unchanged}")
     if len(not_found_local):
@@ -453,7 +676,7 @@ def update_user_data(
         )
     if len(not_found_remote):
         print(
-            f"No user found on remote service for {len(not_found_remote)}"
+            f"No user found on remote service for {len(not_found_remote)} "
             f"records: {not_found_remote}"
         )
     if len(timed_out):
@@ -521,7 +744,8 @@ def update_user_data(
     default=1,
     show_default=True,
     help=(
-        "Start importing records at this line number in the source document. (`1` is the first document line.)"
+        "Start importing records at this line number in the source "
+        "document. (`1` is the first document line.)"
     ),
 )
 @with_appcontext

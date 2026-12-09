@@ -369,6 +369,147 @@ def test_users_update_by_username_does_not_expand_id_ranges(runner):
     )
 
 
+def test_users_update_only_if_empty_requires_only_field(runner):
+    """`--only-if-empty` without `--only-field` is a usage error."""
+    result = runner.invoke(cli, ["users", "update", "--only-if-empty"])
+    assert result.exit_code != 0
+    assert "--only-if-empty requires --only-field" in result.output
+
+
+def test_users_update_all_only_if_empty_skips_without_profiles_fetch(runner):
+    """All-users scan skips Profiles when local `--only-field` is already set."""
+    hit = MagicMock()
+    hit.id = 11
+    fake_scan = MagicMock()
+    fake_scan.hits = [hit]
+    fake_users_service = MagicMock()
+    fake_users_service.scan.return_value = fake_scan
+
+    fake_ident = MagicMock()
+    fake_ident.id_user = 11
+    fake_ident.id = "remote-sub"
+
+    local_user = MagicMock()
+    local_user.id = 11
+
+    fake_service = MagicMock()
+    with (
+        patch.object(users_cli_mod, "current_users_service", fake_users_service),
+        patch.object(
+            users_cli_mod.UserIdentity,
+            "query",
+            MagicMock(
+                filter_by=MagicMock(
+                    return_value=MagicMock(
+                        one_or_none=MagicMock(return_value=fake_ident)
+                    )
+                )
+            ),
+        ),
+        patch.object(
+            users_cli_mod.current_datastore,
+            "get_user_by_id",
+            return_value=local_user,
+        ),
+        patch.object(users_cli_mod, "local_field_is_empty", return_value=False),
+        patch.object(users_cli_mod, "user_data_service", fake_service),
+        patch.object(users_cli_mod, "_pace_ingest_rows") as fake_pace,
+    ):
+        result = runner.invoke(
+            cli,
+            [
+                "users",
+                "update",
+                "--only-field",
+                "avatar_url",
+                "--only-if-empty",
+                "--rate-per-second",
+                "0",
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    fake_service.update_user_from_remote.assert_not_called()
+    fake_pace.assert_not_called()
+    assert "local avatar_url already set" in result.output
+    assert "Profiles sync attempts: 0" in result.output
+
+
+def test_users_update_all_paces_and_forwards_only_field(runner):
+    """All-users scan paces attempts and forwards `--only-field` to the service."""
+    hit = MagicMock()
+    hit.id = 22
+    fake_scan = MagicMock()
+    fake_scan.hits = [hit]
+    fake_users_service = MagicMock()
+    fake_users_service.scan.return_value = fake_scan
+
+    fake_ident = MagicMock()
+    fake_ident.id_user = 22
+    fake_ident.id = "remote-sub-22"
+
+    local_user = MagicMock()
+    local_user.id = 22
+
+    fake_service = MagicMock()
+    fake_service.update_user_from_remote.return_value = (
+        local_user,
+        {"user_profile": {"avatar_url": "x"}},
+        [],
+        {},
+    )
+
+    with (
+        patch.object(users_cli_mod, "current_users_service", fake_users_service),
+        patch.object(
+            users_cli_mod.UserIdentity,
+            "query",
+            MagicMock(
+                filter_by=MagicMock(
+                    return_value=MagicMock(
+                        one_or_none=MagicMock(return_value=fake_ident)
+                    )
+                )
+            ),
+        ),
+        patch.object(
+            users_cli_mod.current_datastore,
+            "get_user_by_id",
+            return_value=local_user,
+        ),
+        patch.object(users_cli_mod, "local_field_is_empty", return_value=True),
+        patch.object(users_cli_mod, "user_data_service", fake_service),
+        patch.object(
+            users_cli_mod,
+            "_pace_ingest_rows",
+            return_value=1.0,
+        ) as fake_pace,
+    ):
+        result = runner.invoke(
+            cli,
+            [
+                "users",
+                "update",
+                "--only-field",
+                "avatar_url",
+                "--only-if-empty",
+                "--rate-per-second",
+                "2",
+                "--limit",
+                "1",
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    fake_pace.assert_called_once()
+    fake_service.update_user_from_remote.assert_called_once()
+    kwargs = fake_service.update_user_from_remote.call_args.kwargs
+    assert kwargs["only_field"] == "avatar_url"
+    assert kwargs["only_if_empty"] is False
+    assert "Profiles sync attempts: 1" in result.output
+    assert "Updated user 22" in result.output
+
+
 # ---------------------------------------------------------------------------
 # `user-data users ingest-profiles-dump`
 # ---------------------------------------------------------------------------

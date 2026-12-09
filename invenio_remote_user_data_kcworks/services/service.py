@@ -27,6 +27,11 @@ from ..client import UserDataAPIClient
 from ..errors import LocalUserNotFoundError, UserCreationFailed
 from ..types.profiles_api import APIResponse, Profile
 from ..utils.auth import CILogonHelpers
+from ..utils.profile_field_filter import (
+    field_needs_update,
+    local_field_is_empty,
+    validate_only_field,
+)
 from .config import RemoteGroupDataServiceConfig, RemoteUserDataServiceConfig
 from .group_roles import GroupRolesService
 
@@ -343,6 +348,7 @@ class RemoteUserDataService(Service):
         profile: Profile,
         *,
         remote_service: str,
+        only_field: str | None = None,
         **kwargs,
     ) -> tuple[User, Mapping[str, Any], list[str], Mapping[str, Any]]:
         """Apply a Profiles `Profile` onto an existing local `User`.
@@ -354,6 +360,9 @@ class RemoteUserDataService(Service):
             profile: Remote Profiles profile payload.
             remote_service: Remote service key for group role naming
                 (e.g. `"knowledgeCommons"`).
+            only_field: When set, apply the full sync only if this syncable
+                field differs from the remote profile. Otherwise skip writes
+                and return empty change dicts.
             **kwargs: Forwarded to `CILogonHelpers.update_local_user_data`.
 
         Returns:
@@ -368,6 +377,15 @@ class RemoteUserDataService(Service):
         new_kc_username = (new_data.get("user_profile") or {}).get(
             "identifier_kc_username"
         )
+
+        if only_field and not field_needs_update(user_changes, only_field):
+            self.logger.debug(
+                "_apply_profile_to_local_user: only_field=%s unchanged for "
+                "user_id=%s; skipping write",
+                only_field,
+                user.id,
+            )
+            return user, {}, [], {}
 
         updated_data = CILogonHelpers.update_local_user_data(
             user,
@@ -469,6 +487,9 @@ class RemoteUserDataService(Service):
         remote_id: str | None = None,
         remote_data: APIResponse | None = None,
         kc_username: str | None = None,
+        *,
+        only_field: str | None = None,
+        only_if_empty: bool = False,
         **kwargs,
     ) -> tuple[
         User | None,
@@ -488,6 +509,10 @@ class RemoteUserDataService(Service):
                 to use instead of making a new remote request (optional)
             kc_username (str | None): KC member name to fetch profile data by.
                 Preferred for webhook-triggered updates.
+            only_field: When set, apply the full sync only if this syncable
+                field differs from Profiles. Otherwise skip the write.
+            only_if_empty: When True with `only_field`, skip the Profiles
+                fetch and write when the local field is already non-empty.
             **kwargs: Additional keyword arguments to pass to the method.
 
         Returns:
@@ -510,9 +535,16 @@ class RemoteUserDataService(Service):
 
         Raises:
             LocalUserNotFoundError: If `user_id` does not resolve to a local user.
+            ValueError: If `only_if_empty` is set without `only_field`, or if
+                `only_field` is not a known syncable field.
 
         """
         self.require_permission(identity, "trigger_users_sync")
+
+        if only_field is not None:
+            only_field = validate_only_field(only_field)
+        if only_if_empty and not only_field:
+            raise ValueError("only_if_empty requires only_field")
 
         # TODO: Can we refresh the user's identity if they're currently
         # logged in?
@@ -544,6 +576,15 @@ class RemoteUserDataService(Service):
         user = current_accounts.datastore.get_user_by_id(user_id)
         if user is None:
             raise LocalUserNotFoundError(f"No local Invenio user for id={user_id}")
+
+        if only_if_empty and only_field and not local_field_is_empty(user, only_field):
+            self.logger.debug(
+                "update_user_from_remote: only_if_empty only_field=%s already "
+                "set for user_id=%s; skipping Profiles fetch",
+                only_field,
+                user_id,
+            )
+            return user, {}, [], {}
 
         if remote_data is None or (
             hasattr(remote_data, "data") and len(remote_data.data) == 0
@@ -610,6 +651,7 @@ class RemoteUserDataService(Service):
             user,
             profile,
             remote_service=remote_service,
+            only_field=only_field,
             **kwargs,
         )
 

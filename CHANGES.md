@@ -1,5 +1,11 @@
 # Changes
 
+## 1.3.3 (2026-12-10)
+
+- feat(cli): add single-field user-data updates to CLI
+- chore: minor reorg of test folders
+- tests(cli): update test expectation for deleted record filter
+
 ## 1.3.2 (2026-12-08)
 
 - **CLI update**: Add KC userdata sync and create to the user-data users update

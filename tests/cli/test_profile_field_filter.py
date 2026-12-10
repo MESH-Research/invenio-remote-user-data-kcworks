@@ -14,21 +14,21 @@ import pytest
 from invenio_remote_user_data_kcworks.utils.profile_field_filter import (
     field_needs_update,
     local_field_is_empty,
-    local_field_value,
-    validate_only_field,
+    local_only_field_value,
+    valid_only_field,
 )
 
 
-def test_validate_only_field_accepts_known_names():
+def test_valid_only_field_accepts_known_names():
     """Known syncable field names are returned stripped."""
-    assert validate_only_field(" avatar_url ") == "avatar_url"
-    assert validate_only_field("email") == "email"
+    assert valid_only_field(" avatar_url ") == "avatar_url"
+    assert valid_only_field("email") == "email"
 
 
-def test_validate_only_field_rejects_unknown_names():
+def test_valid_only_field_rejects_unknown_names():
     """Unknown field names raise ValueError."""
     with pytest.raises(ValueError, match="Unknown only_field"):
-        validate_only_field("not_a_real_field")
+        valid_only_field("not_a_real_field")
 
 
 def test_local_field_is_empty_for_profile_and_top_level():
@@ -50,7 +50,7 @@ def test_local_field_is_empty_for_profile_and_top_level():
     )
     assert local_field_is_empty(filled, "email") is False
     assert local_field_is_empty(filled, "avatar_url") is False
-    assert local_field_value(filled, "avatar_url") == "https://example.org/a.png"
+    assert local_only_field_value(filled, "avatar_url") == "https://example.org/a.png"
 
 
 def test_field_needs_update_reads_nested_and_top_level_diffs():

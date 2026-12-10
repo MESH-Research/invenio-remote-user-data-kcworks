@@ -40,7 +40,7 @@ from ..tasks import (
 from ..utils.profile_field_filter import (
     ALLOWED_ONLY_FIELDS,
     local_field_is_empty,
-    validate_only_field,
+    valid_only_field,
 )
 
 
@@ -404,7 +404,7 @@ def update_user_data(
     if only_if_empty and not only_field:
         raise click.UsageError("--only-if-empty requires --only-field")
     if only_field is not None:
-        only_field = validate_only_field(only_field)
+        only_field = valid_only_field(only_field)
     if limit is not None and limit < 1:
         raise click.UsageError("--limit must be >= 1")
     if groups and (only_field or only_if_empty):

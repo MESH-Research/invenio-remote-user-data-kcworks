@@ -30,7 +30,7 @@ from ..utils.auth import CILogonHelpers
 from ..utils.profile_field_filter import (
     field_needs_update,
     local_field_is_empty,
-    validate_only_field,
+    valid_only_field,
 )
 from .config import RemoteGroupDataServiceConfig, RemoteUserDataServiceConfig
 from .group_roles import GroupRolesService
@@ -542,7 +542,7 @@ class RemoteUserDataService(Service):
         self.require_permission(identity, "trigger_users_sync")
 
         if only_field is not None:
-            only_field = validate_only_field(only_field)
+            only_field = valid_only_field(only_field)
         if only_if_empty and not only_field:
             raise ValueError("only_if_empty requires only_field")
 

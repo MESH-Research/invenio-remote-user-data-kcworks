@@ -19,6 +19,9 @@ differences from the root KCWorks `conftest.py`:
 2. Shared `app_config` from `kcworks-test-fixtures` supplies the common
    test baseline (including IDMS/SSO defaults); this conftest only wraps
    it for package-specific keys (no `invenio.cfg`).
+3. When nested under KCWorks, `app_config` also registers the first-record
+   notification builders that instance cfg would normally supply, so
+   `FirstRecordComponent` + eager Celery do not KeyError.
 
 Per the agreed plan, duplicate vocabulary/user/role fixtures previously
 defined here were removed in favour of the shared fixture modules vendored
@@ -74,12 +77,14 @@ pytest_plugins = (
     "tests.fixtures.uow",
     "tests.fixtures.users",
     "tests.fixtures.vocabularies.affiliations",
+    "tests.fixtures.vocabularies.codemeta",
     "tests.fixtures.vocabularies.community_types",
     "tests.fixtures.vocabularies.date_types",
     "tests.fixtures.vocabularies.descriptions",
     "tests.fixtures.vocabularies.funding_and_awards",
     "tests.fixtures.vocabularies.languages",
     "tests.fixtures.vocabularies.licenses",
+    "tests.fixtures.vocabularies.relation_types",
     "tests.fixtures.vocabularies.resource_types",
     "tests.fixtures.vocabularies.roles",
     "tests.fixtures.vocabularies.subjects",
@@ -133,6 +138,38 @@ def app(app):
     yield app
 
 
+def _register_notification_builders(
+    app_config: dict,
+) -> None:
+    """Register KCWorks first-record builders when nested under KCWorks.
+
+    Package tests use `create_api` without `invenio.cfg`, so they never pick
+    up the instance `NOTIFICATIONS_BUILDERS` update. When KCWorks is
+    installed, its extension still appends `FirstRecordComponent`, which
+    emits `user-first-record.create` / `.publish` on first draft/publish.
+    Eager Celery then KeyErrors unless those builders are present.
+
+    No-op when `kcworks` is not importable (standalone package checkout).
+    """
+    try:
+        from invenio_app_rdm.config import NOTIFICATIONS_BUILDERS
+        from kcworks.services.notifications.builders import (
+            FirstRecordCreatedNotificationBuilder,
+            FirstRecordPublishedNotificationBuilder,
+        )
+    except ImportError:
+        return
+
+    builders = dict(NOTIFICATIONS_BUILDERS)
+    builders[FirstRecordCreatedNotificationBuilder.type] = (
+        FirstRecordCreatedNotificationBuilder
+    )
+    builders[FirstRecordPublishedNotificationBuilder.type] = (
+        FirstRecordPublishedNotificationBuilder
+    )
+    app_config["NOTIFICATIONS_BUILDERS"] = builders
+
+
 @pytest.fixture(scope="module")
 def app_config(app_config) -> dict:
     """Add package-specific keys onto the shared test defaults.
@@ -176,6 +213,7 @@ def app_config(app_config) -> dict:
         BaseCommunityAccessComponent if c is RDMCommunityAccessComponent else c
         for c in CommunityServiceComponents
     ]
+    _register_notification_builders(app_config)
     return app_config
 
 

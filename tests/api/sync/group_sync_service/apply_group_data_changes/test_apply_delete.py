@@ -23,9 +23,9 @@ from invenio_accounts.models import UserIdentity
 from invenio_accounts.proxies import current_accounts
 from invenio_communities.communities.records.api import Community
 from invenio_communities.proxies import current_communities
+
 from invenio_group_collections_kcworks.proxies import current_group_collections_service
 from invenio_group_collections_kcworks.utils import add_user_to_community
-
 from invenio_remote_user_data_kcworks.proxies import (
     current_remote_group_service as group_data_service,
 )

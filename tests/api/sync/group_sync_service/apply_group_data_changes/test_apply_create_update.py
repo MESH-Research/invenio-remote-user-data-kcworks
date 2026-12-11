@@ -23,11 +23,11 @@ from invenio_access.permissions import system_identity
 from invenio_communities.communities.records.api import Community
 from invenio_communities.errors import CommunityDeletedError
 from invenio_communities.proxies import current_communities
-from invenio_group_collections_kcworks.proxies import current_group_collections_service
 from invenio_search import current_search_client
 from invenio_search.engine import dsl
 from invenio_search.utils import build_alias_name
 
+from invenio_group_collections_kcworks.proxies import current_group_collections_service
 from invenio_remote_user_data_kcworks.proxies import (
     current_remote_group_service as group_data_service,
 )

@@ -116,6 +116,8 @@ def test_webhook_post_enqueues_user_created_task(
     do_created.delay.assert_called_once_with(
         "knowledgeCommons",
         kc_username=kc_username,
+        oauth_id=None,
+        auth_method="cilogon",
     )
 
 

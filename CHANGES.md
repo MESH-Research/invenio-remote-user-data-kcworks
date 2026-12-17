@@ -1,5 +1,10 @@
 # Changes
 
+## 1.3.4 (2026-12-17)
+
+- **New KC users**: Fix a bug where `associated` signals for new KC users
+  (without a KCWorks account) were not triggering KCWorks account creation.
+
 ## 1.3.3 (2026-12-10)
 
 - feat(cli): add single-field user-data updates to CLI

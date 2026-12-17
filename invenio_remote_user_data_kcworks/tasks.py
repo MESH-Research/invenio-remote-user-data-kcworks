@@ -937,6 +937,7 @@ def do_user_created(
     idp: str,
     *,
     oauth_id: str | None = None,
+    auth_method: str | None = None,
     remote_data: APIResponse | None = None,
     kc_username: str | None = None,
     update_existing: bool = True,
@@ -994,6 +995,9 @@ def do_user_created(
         idp: Remote service key (e.g. ``knowledgeCommons``); matches a key
             in `REMOTE_USER_DATA_API_ENDPOINTS`.
         oauth_id: OAuth ``sub`` (`UserIdentity.id`) when linked on Profiles.
+        auth_method: `UserIdentity.method` for the subs path. When omitted,
+            uses `idp`, or the first `KC_REMOTE_IDPS` alias when `idp` is
+            `knowledgeCommons`.
         remote_data: Optional pre-fetched Profiles subs payload for
             ``oauth_id``. Skips the live fetch; used by JSONL ingest replay.
             Ignored on the existing-`UserIdentity` short-circuit when
@@ -1017,6 +1021,7 @@ def do_user_created(
     with app.app_context():
         kc_username = (kc_username or "").strip()
         oauth_id = (oauth_id or "").strip() or None
+        auth_method = (auth_method or "").strip() or None
         service = current_remote_user_data_service
 
         if not update_existing and kc_username:
@@ -1058,6 +1063,7 @@ def do_user_created(
         reschedule_kw = {
             **kwargs,
             "oauth_id": oauth_id,
+            "auth_method": auth_method,
             "kc_username": kc_username,
             "update_existing": update_existing,
             "send_status_callback": send_status_callback,
@@ -1075,11 +1081,13 @@ def do_user_created(
             return None
 
         if oauth_id:
-            auth_method = idp
-            if idp == "knowledgeCommons":
-                kc_idps = app.config.get("KC_REMOTE_IDPS") or []
-                if kc_idps:
-                    auth_method = kc_idps[0]
+            if not auth_method:
+                auth_method = idp
+                if idp == "knowledgeCommons":
+                    kc_idps = app.config.get("KC_REMOTE_IDPS") or []
+                    if kc_idps:
+                        auth_method = kc_idps[0]
+            reschedule_kw["auth_method"] = auth_method
             reschedule_kw["callback_method"] = auth_method
 
             existing = UserIdentity.query.filter_by(

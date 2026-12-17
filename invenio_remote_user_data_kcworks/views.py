@@ -332,6 +332,8 @@ def _enqueue_update_tasks(events: list[dict]) -> None:
             do_user_created.delay(  # noqa
                 event["idp"],
                 kc_username=event.get("kc_username"),
+                oauth_id=(event.get("oauth_id") or "").strip() or None,
+                auth_method=(event.get("auth_method") or "").strip() or None,
             )
         elif entity_type == "groups" and evt in ("created", "updated"):
             do_group_data_update.delay(event["idp"], event["id"])  # noqa
@@ -407,12 +409,12 @@ class RemoteUserDataUpdateWebhook(MethodView):
     -----------------
 
     We accept `created` events for users that do not yet exist locally,
-    and treat `updated` events for unknown users as `created` so that we
-    still provision them. (The downstream task will fetch the profile and
-    create the local user.) An `updated` signal for an unknown user usually
-    means we missed the original `created` webhook for that user, or they
-    were registered prior to the current IDMS system setup. We just log a
-    warning to flag the gap for operators in case a genuine problem emerges.
+    and treat `updated` or `associated` events for unknown users as `created`
+    so that we still provision them. (The downstream task will fetch the profile
+    and create the local user.) Currently KC Profiles does *not* send `created`
+    events on new account creation, but only sends an `associated` event when the
+    user confirms their new account via email. We just log a warning to flag the
+    gap for operators in case a genuine problem emerges.
 
     Signal content
     --------------
@@ -465,6 +467,53 @@ class RemoteUserDataUpdateWebhook(MethodView):
         # The endpoint is protected by account-related OAuth tokens.
         self.logger = app.logger
 
+    def _handle_user_signals(
+        self,
+        u,
+        event: dict[str, Any],
+        auth_method: str,
+        users: list[str],
+        events: list[dict[str, Any]],
+        associations: list[dict[str, Any]],
+    ):
+        """Update users and events lists for new user-related signal."""
+        event_name = u["event"]
+        kc_username = u.get("kc_id") if event_name == "associated" else u.get("id")
+        event["kc_username"] = kc_username
+        oauth_id = u.get("id") if event_name == "associated" else ""
+        user = _resolve_user_for_webhook(kc_username, auth_method)
+        if user is None:
+            if event_name != "created":
+                self.logger.warning(
+                    f"received a {event_name!r} "
+                    f"event for unknown user (KC username="
+                    f"{kc_username!r}); converting to "
+                    "'created' for lazy provisioning"
+                )
+            users.append(kc_username)
+            event.update({
+                "event": "created",
+                "entity_type": "users",
+                "oauth_id": oauth_id,
+                "auth_method": auth_method,
+            })
+            events.append(event)
+        elif event_name == "updated":
+            users.append(kc_username)
+            event.update({
+                "user_id": user.id,
+            })
+            events.append(event)
+        else:  # event_name is "associated"
+            associations.append(kc_username)
+            event.update({
+                "oauth_id": oauth_id,
+                "auth_method": auth_method,
+                "user_id": user.id,
+            })
+            events.append(event)
+        return events, users, associations
+
     @require_api_auth()
     @require_oauth_scopes("webhooks:user-data")
     def post(self) -> tuple[Response, int]:
@@ -503,78 +552,31 @@ class RemoteUserDataUpdateWebhook(MethodView):
             bad_entity_types = []
             bad_events = []
             users = []
-            bad_users = []
             groups = []
-            bad_groups = []
             associations = []
-            bad_associations = []
 
             for e in updates.keys():
                 if e in entity_types.keys():
                     for u in data["updates"][e]:
                         if u["event"] in entity_types[e]["events"]:
-                            if e == "users":
-                                kc_username = u["id"]
-                                user = _resolve_user_for_webhook(
-                                    kc_username, auth_method
+                            base_event = {
+                                "idp": config_idp,
+                                "entity_type": e,
+                                "event": u["event"],
+                            }
+                            if e in ["users", "associations"]:
+                                events, users, associations = self._handle_user_signals(
+                                    u,
+                                    base_event,
+                                    auth_method,
+                                    users,
+                                    events,
+                                    associations,
                                 )
-                                if user is None:
-                                    if u["event"] != "created":
-                                        self.logger.warning(
-                                            f"{raw_idp} sent an {u['event']!r} "
-                                            f"event for unknown user (KC username="
-                                            f"{kc_username!r}); converting to "
-                                            "'created' for lazy provisioning"
-                                        )
-                                    users.append(kc_username)
-                                    events.append({
-                                        "idp": config_idp,
-                                        "entity_type": e,
-                                        "event": "created",
-                                        "kc_username": kc_username,
-                                    })
-                                else:
-                                    users.append(kc_username)
-                                    events.append({
-                                        "idp": config_idp,
-                                        "entity_type": e,
-                                        "event": u["event"],
-                                        "kc_username": kc_username,
-                                        "user_id": user.id,
-                                    })
                             elif e == "groups":
                                 groups.append(u["id"])
-                                events.append({
-                                    "idp": config_idp,
-                                    "entity_type": e,
-                                    "event": u["event"],
-                                    "id": u["id"],
-                                })
-                            elif e == "associations":
-                                kc_username = u["kc_id"]
-                                oauth_id = u["id"]
-                                user = _resolve_user_for_webhook(
-                                    kc_username, auth_method
-                                )
-                                if user is None:
-                                    bad_associations.append(kc_username)
-                                    self.logger.debug(
-                                        "Received association signal from %s "
-                                        "for unknown user: KC username %r",
-                                        raw_idp,
-                                        kc_username,
-                                    )
-                                else:
-                                    associations.append(kc_username)
-                                    events.append({
-                                        "idp": config_idp,
-                                        "entity_type": e,
-                                        "event": u["event"],
-                                        "kc_username": kc_username,
-                                        "oauth_id": oauth_id,
-                                        "auth_method": auth_method,
-                                        "user_id": user.id,
-                                    })
+                                base_event.update({"id": u["id"]})
+                                events.append(base_event)
                         else:
                             bad_events.append(u)
                             self.logger.warning(
@@ -585,11 +587,7 @@ class RemoteUserDataUpdateWebhook(MethodView):
                 else:
                     bad_entity_types.append(e)
                     self.logger.warning(
-                        "%s received update signal for unknown entity "
-                        "type %r (configured types: %s)",
-                        raw_idp,
-                        e,
-                        sorted(entity_types.keys()),
+                        "received update signal for unknown entity type %r", e
                     )
 
             if len(events) > 0:
@@ -610,46 +608,12 @@ class RemoteUserDataUpdateWebhook(MethodView):
                     for bucket, items in (data.get("updates") or {}).items()
                     if isinstance(items, list)
                 }
-                if (
-                    (not users and bad_users)
-                    or (not groups and bad_groups)
-                    or (not associations and bad_associations)
-                ):
-                    entity_string = ""
-                    if not users and bad_users:
-                        entity_string += "users"
-                    if not groups and bad_groups:
-                        if entity_string:
-                            entity_string += " and "
-                        entity_string += "groups"
-                    if not associations and bad_associations:
-                        if entity_string:
-                            entity_string += " and "
-                        entity_string += "associations"
-                    self.logger.info(
-                        "%s requested updates for %s that do not exist; summary=%s",
-                        raw_idp,
-                        entity_string,
-                        updates_summary,
-                    )
-                    raise NotFound(
-                        "Updates attempted for unknown users, groups, or associations"
-                    )
-                elif not groups and bad_groups:
-                    self.logger.info(
-                        "%s requested updates for groups that do not exist; "
-                        "summary=%s",
-                        raw_idp,
-                        updates_summary,
-                    )
-                    raise NotFound("Updates attempted for unknown groups")
-                else:
-                    self.logger.warning(
-                        "%s no valid events received; summary=%s",
-                        raw_idp,
-                        updates_summary,
-                    )
-                    raise BadRequest("No valid events received")
+                self.logger.warning(
+                    "%s no valid events received; summary=%s",
+                    raw_idp,
+                    updates_summary,
+                )
+                raise BadRequest("No valid events received")
 
             # return error message after handling signals that are
             # properly formed

@@ -12,7 +12,8 @@ Covers:
 - Attach that identity to the right local user and sync their profile.
 - Tell Profiles success or failure (already linked elsewhere, user missing,
   etc.).
-- Unknown KC username on the ping → not found.
+- Unknown KC username on the ping → queue `do_user_created` with the
+  association `sub`.
 - Doing it twice doesn’t break things.
 """
 
@@ -346,14 +347,21 @@ def test_do_user_associated_rejects_oauth_id_linked_to_other_user(
     )
 
 
-def test_association_webhook_unknown_user_returns_not_found(
+def test_association_webhook_unknown_user_enqueues_user_created_task(
     app,
     client,
     headers,
     idms_static_api_auth,
 ):
-    """Association webhook returns 404 when the KC user is not known locally."""
+    """Unknown association KC username queues create with the association sub."""
+    kc_username = "unknown-kc-user"
     with (
+        patch(
+            "invenio_remote_user_data_kcworks.views.do_user_created",
+        ) as do_created,
+        patch(
+            "invenio_remote_user_data_kcworks.views.do_user_associated",
+        ) as do_associated,
         patch("invenio_accounts.utils.current_user"),
         app.app_context(),
     ):
@@ -362,12 +370,18 @@ def test_association_webhook_unknown_user_returns_not_found(
         )
         response = client.post(
             url,
-            json=association_webhook_payload("unknown-kc-user"),
+            json=association_webhook_payload(kc_username, nested=True),
             headers={**headers, **idms_static_api_auth},
         )
 
-    assert response.status_code == 404
-    assert "unknown" in response.get_json()["message"].lower()
+    assert response.status_code == 202
+    do_created.delay.assert_called_once_with(
+        "knowledgeCommons",
+        kc_username=kc_username,
+        oauth_id=ASSOCIATION_OAUTH_ID,
+        auth_method="cilogon",
+    )
+    do_associated.delay.assert_not_called()
 
 
 def test_user_association_sync_on_webhook(

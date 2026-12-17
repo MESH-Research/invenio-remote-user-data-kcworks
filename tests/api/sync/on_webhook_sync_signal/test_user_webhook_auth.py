@@ -196,6 +196,8 @@ def test_webhook_post_with_sync_scope_is_accepted(
     do_created.delay.assert_called_once_with(
         "knowledgeCommons",
         kc_username=kc_username,
+        oauth_id=None,
+        auth_method="cilogon",
     )
 
 

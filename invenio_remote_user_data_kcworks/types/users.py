@@ -21,6 +21,7 @@ class UserProfileUpdateDict(TypedDict, total=False):
     identifier_kc_username: str
     identifier_email: str
     avatar_url: str
+    memberships: str
 
 
 class CalculatedUserDataDict(TypedDict):

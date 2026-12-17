@@ -23,6 +23,7 @@ USER_PROFILE_SYNC_FIELDS = frozenset({
     "full_name",
     "identifier_kc_username",
     "identifier_orcid",
+    "memberships",
     "name_parts",
 })
 

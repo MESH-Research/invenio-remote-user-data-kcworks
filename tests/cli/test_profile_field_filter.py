@@ -23,6 +23,7 @@ def test_valid_only_field_accepts_known_names():
     """Known syncable field names are returned stripped."""
     assert valid_only_field(" avatar_url ") == "avatar_url"
     assert valid_only_field("email") == "email"
+    assert valid_only_field("memberships") == "memberships"
 
 
 def test_valid_only_field_rejects_unknown_names():

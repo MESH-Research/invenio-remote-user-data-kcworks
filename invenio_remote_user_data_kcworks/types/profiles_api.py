@@ -40,6 +40,7 @@ class Profile(BaseModel):
     avatar: str | None = None
     url: HttpUrl | None = None
     is_superadmin: bool = False
+    memberships: dict[str, bool] = {}
 
 
 class SubData(BaseModel):

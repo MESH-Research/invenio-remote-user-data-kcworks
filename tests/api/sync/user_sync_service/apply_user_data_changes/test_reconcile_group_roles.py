@@ -21,6 +21,8 @@ Covers:
   unchanged lists match the fixture (including dropping a stale remote group).
 - Applying an added/dropped memberships set updates the user’s roles (drop
   stale, add new, keep unrelated local roles like `admin`).
+- Profiles membership flags become `network---<key>` roles: `True` adds the
+  user (creating the role if needed), `False` or a missing key drops it.
 
 Related coverage elsewhere:
 
@@ -128,6 +130,69 @@ def test_calculate_group_changes_no_delta_when_remote_matches_local_kc_roles(bas
         assert gc["added_groups"] == []
         assert gc["dropped_groups"] == []
         assert gc["unchanged_groups"] == ["knowledgeCommons---1|member"]
+
+
+def test_calculate_group_changes_adds_true_network_memberships(base_app):
+    """A `True` membership flag adds `network---<key>` and leaves local roles."""
+    with base_app.app_context():
+        profile = minimal_profile(
+            username="g",
+            memberships={"MLA": True, "MSU": False},
+        )
+        user = _mock_user(roles=[SimpleNamespace(name="admin")])
+
+        gc = CILogonHelpers.calculate_group_changes(profile, user)
+
+        assert gc["added_groups"] == ["network---MLA"]
+        assert gc["dropped_groups"] == []
+        assert "admin" in gc["unchanged_groups"]
+        assert "network---MSU" not in gc["added_groups"]
+
+
+def test_calculate_group_changes_drops_false_or_missing_network_memberships(
+    base_app,
+):
+    """`False` or omitted membership keys drop the matching `network---` role."""
+    with base_app.app_context():
+        profile = minimal_profile(
+            username="g",
+            memberships={"MLA": False, "MSU": True},
+        )
+        user = _mock_user(
+            roles=[
+                SimpleNamespace(name="admin"),
+                SimpleNamespace(name="network---MLA"),
+                SimpleNamespace(name="network---ARLISNA"),
+                SimpleNamespace(name="MLA"),
+            ]
+        )
+
+        gc = CILogonHelpers.calculate_group_changes(profile, user)
+
+        assert set(gc["dropped_groups"]) == {
+            "network---MLA",
+            "network---ARLISNA",
+        }
+        assert gc["added_groups"] == ["network---MSU"]
+        assert "admin" in gc["unchanged_groups"]
+        assert "MLA" in gc["unchanged_groups"]
+
+
+def test_update_group_memberships_creates_network_role(app, user_factory, db):
+    """Applying a `network---` add creates the role and assigns the user."""
+    myuser = user_factory().user
+    grouper = GroupRolesService(user_data_service)
+    grouper.create_new_group(group_name="admin")
+    grouper.add_user_to_group("admin", myuser)
+
+    updated = CILogonHelpers._update_invenio_group_memberships(
+        myuser,
+        {"dropped_groups": [], "added_groups": ["network---MLA"]},
+    )
+
+    assert "network---MLA" in updated
+    assert {r.name for r in myuser.roles} == {"admin", "network---MLA"}
+    assert grouper.find_group("network---MLA") is not None
 
 
 @pytest.mark.parametrize(

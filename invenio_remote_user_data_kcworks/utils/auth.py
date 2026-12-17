@@ -36,6 +36,22 @@ from ..types.users import (
     UserChangesDict,
 )
 
+# Profiles network-membership flags become Invenio roles named
+# `network---<key>` (e.g. `network---MLA`).
+NETWORK_MEMBERSHIP_ROLE_PREFIX = "network---"
+
+
+def network_membership_role_name(key: str) -> str:
+    """Return the local role name for a Profiles membership key.
+
+    Args:
+        key: Membership dictionary key from Profiles (e.g. `MLA`).
+
+    Returns:
+        Role name `network---<key>`.
+    """
+    return f"{NETWORK_MEMBERSHIP_ROLE_PREFIX}{key}"
+
 
 class UserIdentifierHelpers:
     """Helper functions in handling user identifiers."""
@@ -505,8 +521,9 @@ class CILogonHelpers:
                flags), and 'user_profile' nested dict with 'full_name',
                'display_name' (inverted), 'name_parts' (JSON string),
                'identifier_kc_username', optional 'affiliations',
-               'identifier_orcid' and 'avatar_url', etc. (see
-               CalculatedUserDataDict in types.py).
+               'identifier_orcid' and 'avatar_url', 'memberships'
+               (JSON string), etc. (see CalculatedUserDataDict in
+               types.py).
         """
         initial_user_data = {
             "username": user.username,
@@ -561,6 +578,11 @@ class CILogonHelpers:
         elif new_data["user_profile"].get("avatar_url"):
             new_data["user_profile"]["avatar_url"] = ""
         new_data["user_profile"]["identifier_kc_username"] = profile.username
+        # Profiles network flags (`{"MLA": false, ...}`). Stored as a JSON
+        # string because extra `user_profile` values are indexed as keywords.
+        new_data["user_profile"]["memberships"] = json.dumps(
+            profile.memberships, sort_keys=True
+        )
         new_data["username"] = profile.username
         new_data["email"] = profile.email
         # Copy before mutate: ``initial_user_data["preferences"]`` holds the
@@ -584,9 +606,10 @@ class CILogonHelpers:
     ) -> GroupChangesDict:
         """Calculate the changes between the existing user and the data.
 
-        Note that only roles related to Knowledge Commons groups are compared to
-        calculate the changes. These are recognized by the prefix
-        `knowledgeCommons---`.
+        Only remote-managed roles are compared: Knowledge Commons group roles
+        (`knowledgeCommons---…`), configured admin roles, and network
+        membership roles (`network---<key>`). A membership key with value
+        `True` adds `network---<key>`; `False` or a missing key drops it.
 
         Returns:
             GroupChangesDict: Dictionary with three keys: `dropped_groups`,
@@ -630,13 +653,21 @@ class CILogonHelpers:
         if profile and profile.is_superadmin is True:
             remote_groups.extend(app.config.get("REMOTE_USER_DATA_ADMIN_ROLES", []))
 
+        if profile and profile.memberships:
+            remote_groups.extend(
+                network_membership_role_name(key)
+                for key, is_member in profile.memberships.items()
+                if is_member
+            )
+
         if remote_groups != local_groups:
-            # Filter local groups to only knowledge commons groups for comparison
+            # Compare only remote-managed roles so local roles stay put.
             local_kc_groups = [
                 g
                 for g in local_groups
                 if g.split("---")[0] == "knowledgeCommons"
                 or g in app.config.get("REMOTE_USER_DATA_ADMIN_ROLES", [])
+                or g.startswith(NETWORK_MEMBERSHIP_ROLE_PREFIX)
             ]
 
             group_changes = {

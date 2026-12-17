@@ -65,6 +65,9 @@ def _expected_calculated_user_data(api: APIResponse, user):
     elif new_data["user_profile"].get("avatar_url"):
         new_data["user_profile"]["avatar_url"] = ""
     new_data["user_profile"]["identifier_kc_username"] = profile.username
+    new_data["user_profile"]["memberships"] = json.dumps(
+        profile.memberships, sort_keys=True
+    )
     new_data["username"] = profile.username
     new_data["email"] = profile.email
     new_data["preferences"] = copy.deepcopy(dict(user.preferences))

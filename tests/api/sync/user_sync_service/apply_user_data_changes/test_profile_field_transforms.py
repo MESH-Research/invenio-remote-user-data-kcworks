@@ -13,8 +13,8 @@ fields we would write.
 Covers:
 
 - Remote profile overwrites local username, email, KC username id, full name,
-  name parts, affiliation, ORCID, and forces visibility / email_visibility to
-  `"public"`.
+  name parts, affiliation, ORCID, memberships JSON, and forces visibility /
+  email_visibility to `"public"`.
 - A plain profile object and the same profile wrapped in an API response
   produce the same transformed local fields.
 - A non-empty remote ORCID overwrites the local ORCID on the profile.
@@ -96,6 +96,7 @@ def test_calculate_user_changes_maps_core_fields_from_api_response(base_app):
             institutional_affiliation="Some University",
             orcid="0000-0001-0002-0003",
             groups=[],
+            memberships={"MLA": True, "MSU": False},
         )
         user = _mock_user(username="old_u", email="old@example.org")
         changes, new_data = CILogonHelpers.calculate_user_changes(api, user)
@@ -111,6 +112,10 @@ def test_calculate_user_changes_maps_core_fields_from_api_response(base_app):
         }
         assert new_data["user_profile"]["affiliations"] == "Some University"
         assert new_data["user_profile"]["identifier_orcid"] == "0000-0001-0002-0003"
+        assert json.loads(new_data["user_profile"]["memberships"]) == {
+            "MLA": True,
+            "MSU": False,
+        }
         assert new_data["preferences"]["visibility"] == "public"
         assert new_data["preferences"]["email_visibility"] == "public"
 
@@ -219,6 +224,51 @@ def test_calculate_user_changes_stores_remote_avatar_url(base_app):
         assert changes["user_profile"]["avatar_url"] == avatar
 
 
+def test_calculate_user_changes_stores_memberships_json_string(base_app):
+    """Profiles membership flags are stored as a JSON string on the profile."""
+    with base_app.app_context():
+        api = minimal_api_response(
+            "sub-x",
+            username="u",
+            name="N",
+            email="n@example.org",
+            first_name="N",
+            last_name="U",
+            memberships={"MSU": True, "MLA": False},
+            groups=[],
+        )
+        user = _mock_user(
+            user_profile={"memberships": '{"MLA": false, "MSU": false}'},
+        )
+        changes, new_data = CILogonHelpers.calculate_user_changes(api, user)
+
+        assert new_data["user_profile"]["memberships"] == (
+            '{"MLA": false, "MSU": true}'
+        )
+        assert changes["user_profile"]["memberships"] == (
+            '{"MLA": false, "MSU": true}'
+        )
+
+
+def test_calculate_user_changes_defaults_missing_memberships_to_empty_object(
+    base_app,
+):
+    """A Profiles payload with no memberships stores `{}` as a JSON string."""
+    with base_app.app_context():
+        api = minimal_api_response(
+            "sub-x",
+            username="u",
+            name="N",
+            email="n@example.org",
+            first_name="N",
+            last_name="U",
+            groups=[],
+        )
+        _, new_data = CILogonHelpers.calculate_user_changes(api, _mock_user())
+
+        assert new_data["user_profile"]["memberships"] == "{}"
+
+
 @pytest.mark.parametrize("remote_avatar", [None, "", "   "])
 def test_calculate_user_changes_clears_avatar_url_when_remote_blank(
     base_app, remote_avatar
@@ -303,6 +353,7 @@ def test_calculate_user_changes_omits_avatar_url_when_never_set(base_app):
                     "display_name": "User, My",
                     "identifier_orcid": "0000-0002-1825-0097",
                     "identifier_kc_username": "myuser",
+                    "memberships": "{}",
                     "name_parts": '{"first": "My", "last": "User"}',
                 },
                 "preferences": {
@@ -318,6 +369,7 @@ def test_calculate_user_changes_omits_avatar_url_when_never_set(base_app):
                     "full_name": "My User",
                     "display_name": "User, My",
                     "identifier_orcid": "0000-0002-1825-0097",
+                    "memberships": "{}",
                     "name_parts": '{"first": "My", "last": "User"}',
                 },
                 "preferences": {

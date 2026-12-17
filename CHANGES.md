@@ -4,6 +4,7 @@
 
 - **New KC users**: Fix a bug where `associated` signals for new KC users
   (without a KCWorks account) were not triggering KCWorks account creation.
+- **Test config**: Update pytest fixture registration.
 
 ## 1.3.3 (2026-12-10)
 

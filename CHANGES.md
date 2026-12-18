@@ -1,5 +1,9 @@
 # Changes
 
+## 1.4.1 (2026-12-18)
+
+- **Security**: Ensure transitive orjson dependency is excluded.
+
 ## 1.4.0 (2026-12-17)
 
 - **User network membership**: Receive a user's network membership information

@@ -7,6 +7,8 @@
   in a new custom user_profile field. Automatically create prefixed "network---"
   KCWorks roles/groups for each network (discovered lazily from payload keys)
   and add/remove users from these managed groups/roles on sync.
+- **Jinja filters**: Add groups to user profile Jinja filters to facilitate
+  network aware UI in other parts of the app.
 
 ## 1.3.4 (2026-12-17)
 

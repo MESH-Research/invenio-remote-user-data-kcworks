@@ -8,6 +8,7 @@
 
 import json
 
+from invenio_accounts.proxies import current_accounts
 from invenio_db import db
 
 from invenio_remote_user_data_kcworks.filters.user_profile_dict import (
@@ -38,3 +39,19 @@ def test_user_profile_dict_includes_display_name(user_factory, app):
 
     assert result["display_name"] == "Lovelace, Ada"
     assert result["full_name"] == "Ada Lovelace"
+    assert isinstance(result["groups"], list)
+
+
+def test_user_profile_dict_includes_group_role_names(user_factory, app):
+    """Jinja `user_profile_dict` exposes assigned role names on `groups`."""
+    u = user_factory(email="profilegroups@example.org", kc_username="profilegroups")
+    _set_profile(u.user, full_name="Grace Hopper", display_name="Hopper, Grace")
+    datastore = current_accounts.datastore
+    role = datastore.find_or_create_role(name="network---MSU")
+    datastore.add_role_to_user(u.user, role)
+    datastore.commit()
+
+    with app.test_request_context():
+        result = user_profile_dict(u.user)
+
+    assert "network---MSU" in result["groups"]

@@ -18,24 +18,31 @@ def user_profile_dict(user_profile):
     """Convert a user profile object to a dictionary with all profile fields.
 
     Include all possible name variants in the dictionary.
-    Returns `{}` for anonymous users or when the profile has no user_profile data.
+    Returns `{}` for anonymous users. When the profile has no user_profile
+    data, returns `{"groups": [...]}` so UI callers can still read role names.
 
     Args:
         user_profile: The user profile object to convert.
 
     Returns:
-        dict: A dictionary containing all user profile fields.
+        dict: A dictionary containing all user profile fields, plus `groups`
+        as a list of Invenio role name strings.
     """
-    profile_data = getattr(user_profile, "user_profile", None) if user_profile else None
-    if not profile_data:
+    if not user_profile:
         return {}
+
+    profile_data = getattr(user_profile, "user_profile", None)
+    groups = [role.name for role in user_profile.roles]
+    current_app.logger.debug(f"Groups {groups}")
+    if not profile_data:
+        return {"groups": groups}
 
     profile_fields = current_app.config.get(
         "ACCOUNTS_USER_PROFILE_SCHEMA", {}
     ).fields.keys()
 
     profile_id = getattr(user_profile, "id", None) if user_profile else None
-    profile_dict = {"id": profile_id if profile_id else ""}
+    profile_dict = {"id": profile_id if profile_id else "", "groups": groups}
 
     for field in profile_fields:
         profile_dict[field] = profile_data.get(field, "")
